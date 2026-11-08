@@ -204,6 +204,104 @@ describe("anthropic provider", () => {
       });
     });
 
+    it("retries with adaptive thinking when the model rejects enabled thinking", async () => {
+      const thinkingError = JSON.stringify({
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message:
+            '"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.',
+        },
+      });
+
+      const mockFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          createMockResponse(thinkingError, { ok: false, status: 400 })
+        )
+        .mockResolvedValueOnce(
+          createMockResponse(sseEvent({ type: "message_stop" }))
+        );
+      global.fetch = mockFetch;
+
+      const events = await collect(
+        streamChat("key", "claude-new-model", "", [], undefined, true)
+      );
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      const [, retryOptions] = mockFetch.mock.calls[1] as [string, RequestInit];
+      const retryBody = JSON.parse(retryOptions.body as string);
+      expect(retryBody.thinking).toEqual({ type: "adaptive" });
+      expect(retryBody.output_config).toEqual({ effort: "high" });
+      expect(events.some((e) => e.type === "error")).toBe(false);
+    });
+
+    it("yields an error when the adaptive thinking retry also fails", async () => {
+      const thinkingError = JSON.stringify({
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message: '"thinking.type.enabled" is not supported for this model.',
+        },
+      });
+
+      const mockFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          createMockResponse(thinkingError, { ok: false, status: 400 })
+        )
+        .mockResolvedValueOnce(
+          createMockResponse("Still bad", { ok: false, status: 400 })
+        );
+      global.fetch = mockFetch;
+
+      const events = await collect(streamChat("key", "model", "", [], undefined, true));
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      const errors = events.filter((e) => e.type === "error");
+      expect(errors).toHaveLength(1);
+      expect((errors[0] as { message: string }).message).toContain(
+        "Anthropic API error 400"
+      );
+    });
+
+    it("does not retry 400 errors unrelated to thinking config", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        createMockResponse('{"error":{"message":"invalid x-api-key"}}', {
+          ok: false,
+          status: 400,
+        })
+      );
+      global.fetch = mockFetch;
+
+      const events = await collect(streamChat("key", "model", "", [], undefined, true));
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(1);
+      expect(events[0].type).toBe("error");
+    });
+
+    it("does not retry when extended thinking is off", async () => {
+      const thinkingError = JSON.stringify({
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message: '"thinking.type.enabled" is not supported for this model.',
+        },
+      });
+
+      const mockFetch = vi.fn().mockResolvedValue(
+        createMockResponse(thinkingError, { ok: false, status: 400 })
+      );
+      global.fetch = mockFetch;
+
+      const events = await collect(streamChat("key", "model", "", [], undefined, false));
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(1);
+      expect(events[0].type).toBe("error");
+    });
+
     it("yields delta events for text content", async () => {
       const body =
         sseEvent({

@@ -168,9 +168,8 @@ export async function* streamChat(
     };
   }
 
-  let response: Response;
-  try {
-    response = await fetch(ANTHROPIC_API_URL, {
+  const sendRequest = () =>
+    fetch(ANTHROPIC_API_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -181,6 +180,26 @@ export async function* streamChat(
       body: JSON.stringify(body),
       signal,
     });
+
+  let response: Response;
+  try {
+    response = await sendRequest();
+
+    // Newer Claude models reject `thinking.type: "enabled"` and only accept
+    // adaptive thinking controlled via `output_config.effort`. When the API
+    // tells us the thinking config is unsupported, retry once with the
+    // adaptive shape instead of surfacing a hard error.
+    if (!response.ok && extendedThinking && response.status === 400) {
+      const errText = await response.text().catch(() => "");
+      if (/thinking/i.test(errText) && /not supported/i.test(errText)) {
+        body.thinking = { type: "adaptive" };
+        body.output_config = { effort: "high" };
+        response = await sendRequest();
+      } else {
+        yield { type: "error", message: `Anthropic API error ${response.status}: ${errText}` };
+        return;
+      }
+    }
   } catch (e) {
     const error = e as Error;
     if (error.name === "AbortError") {
