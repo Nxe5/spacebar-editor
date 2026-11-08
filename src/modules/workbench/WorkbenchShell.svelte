@@ -113,8 +113,31 @@
   let rightPaneWidth = $state(initialPanes.right);
   let bottomPaneHeight = $state(initialPanes.bottom);
 
-  let resizeDrag: { edge: "left" | "right"; startX: number; startW: number } | null = null;
+  // A resize handle is identified by its physical edge of the center column
+  // ("left" / "right"); which pane it actually resizes depends on `chatSide`.
+  let resizeDrag: {
+    pane: "chat" | "explorer";
+    edge: "left" | "right";
+    startX: number;
+    startW: number;
+  } | null = null;
   let resizeBottomDrag: { startY: number; startH: number } | null = null;
+
+  /** Which side the chat column sits on (spec 56). `leftPaneWidth` always tracks
+   *  the chat pane and `rightPaneWidth` the explorer pane, regardless of side. */
+  let chatSide = $derived($settings.layout.chatSide);
+
+  /** The pane bordering a given physical edge of the center column. */
+  function paneForEdge(edge: "left" | "right"): "chat" | "explorer" {
+    if (chatSide === "left") return edge === "left" ? "chat" : "explorer";
+    return edge === "left" ? "explorer" : "chat";
+  }
+
+  let chatVisible = $derived(showLeftPanel);
+  let explorerVisible = $derived(showRightPanel && rightExplorerOpen);
+  function paneVisible(pane: "chat" | "explorer"): boolean {
+    return pane === "chat" ? chatVisible : explorerVisible;
+  }
 
   let rightAsideLayoutStyle = $derived(
     showRightPanel && rightExplorerOpen
@@ -141,10 +164,12 @@
     const d = resizeDrag;
     if (!d) return;
     const dx = e.clientX - d.startX;
-    if (d.edge === "left") {
-      leftPaneWidth = Math.round(clamp(d.startW + dx, LEFT_MIN, LEFT_MAX));
+    // The left edge widens its pane when dragged right; the right edge when dragged left.
+    const delta = d.edge === "left" ? dx : -dx;
+    if (d.pane === "chat") {
+      leftPaneWidth = Math.round(clamp(d.startW + delta, LEFT_MIN, LEFT_MAX));
     } else {
-      rightPaneWidth = Math.round(clamp(d.startW - dx, RIGHT_MIN, rightPaneMax()));
+      rightPaneWidth = Math.round(clamp(d.startW + delta, RIGHT_MIN, rightPaneMax()));
     }
   }
 
@@ -196,10 +221,12 @@
 
   function onResizePointerDown(e: MouseEvent, edge: "left" | "right") {
     e.preventDefault();
+    const pane = paneForEdge(edge);
     resizeDrag = {
+      pane,
       edge,
       startX: e.clientX,
-      startW: edge === "left" ? leftPaneWidth : rightPaneWidth,
+      startW: pane === "chat" ? leftPaneWidth : rightPaneWidth,
     };
     window.addEventListener("mousemove", onResizeMove);
     window.addEventListener("mouseup", onResizeUp);
@@ -423,7 +450,7 @@
 
   {#if $files.workspacePath && showTabStrip}
     <div class="workbench-tab-strip-host">
-      <div class="workbench-tab-strip" role="toolbar" aria-label="Chat and editor tabs">
+      <div class="workbench-tab-strip" role="toolbar" aria-label="Chat and editor tabs" data-chat-side={chatSide}>
         <div class="workbench-tab-strip__chat flex min-h-0 min-w-0 max-w-[min(28rem,48vw)] shrink overflow-hidden">
           <ChatTabBar />
         </div>
@@ -441,7 +468,7 @@
     <WelcomeScreen />
   {:else}
   <WorkspaceReadOnlyBanner />
-  <div class="workbench-body flex min-h-0 flex-1 overflow-clip">
+  <div class="workbench-body flex min-h-0 flex-1 overflow-clip" data-chat-side={chatSide}>
     {#if showLeftPanel}
       <aside
         class="chat-column flex min-h-0 min-w-0 shrink-0 flex-col"
@@ -480,23 +507,23 @@
         </aside>
       {/if}
 
-      {#if showLeftPanel}
+      {#if paneVisible(paneForEdge("left"))}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions resize handle -->
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize chat"
+          aria-label={paneForEdge("left") === "chat" ? "Resize chat" : "Resize explorer"}
           title="Drag to resize"
           class="pane-resize-inner pane-resize-inner--left"
           onmousedown={(e) => onResizePointerDown(e, "left")}
         ></div>
       {/if}
-      {#if showRightPanel && rightExplorerOpen}
+      {#if paneVisible(paneForEdge("right"))}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions resize handle -->
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize explorer"
+          aria-label={paneForEdge("right") === "chat" ? "Resize chat" : "Resize explorer"}
           title="Drag to resize"
           class="pane-resize-inner pane-resize-inner--right"
           onmousedown={(e) => onResizePointerDown(e, "right")}
@@ -599,6 +626,7 @@
 
   .workbench-tab-strip__chat {
     flex: 0 1 auto;
+    order: 0;
   }
 
   .workbench-tab-strip__divider {
@@ -606,11 +634,21 @@
     width: 1px;
     margin: 6px 0;
     background: color-mix(in srgb, var(--border) 35%, transparent);
+    order: 1;
   }
 
   .workbench-tab-strip__editor {
     flex: 1 1 0;
     min-width: 0;
+    order: 2;
+  }
+
+  /* Chat on the right: mirror the tab strip so each group stays over its column. */
+  .workbench-tab-strip[data-chat-side="right"] .workbench-tab-strip__chat {
+    order: 2;
+  }
+  .workbench-tab-strip[data-chat-side="right"] .workbench-tab-strip__editor {
+    order: 0;
   }
 
   .workbench-body {
@@ -626,12 +664,24 @@
     border-right: 1px solid var(--chat-panel-border);
     border-radius: 0;
     overflow: hidden;
+    order: 0;
   }
 
   .center-column {
     box-sizing: border-box;
     padding: 0;
     background: var(--workbench-shell-bg, var(--background));
+    order: 1;
+  }
+
+  /* Chat on the right: swap the outer columns and flip the chat divider inward. */
+  .workbench-body[data-chat-side="right"] .chat-column {
+    order: 2;
+    border-right: none;
+    border-left: 1px solid var(--chat-panel-border);
+  }
+  .workbench-body[data-chat-side="right"] .explorer-column {
+    order: 0;
   }
 
   .chat-column__panel {
@@ -646,6 +696,7 @@
 
   .explorer-column {
     background: var(--workbench-shell-bg, var(--background));
+    order: 2;
   }
 
   .workbench-tab-row-track {

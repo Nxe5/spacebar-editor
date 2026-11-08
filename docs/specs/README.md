@@ -87,11 +87,14 @@ This directory contains the detailed engineering specifications for Spacebar Edi
 | [41-lsp-agent-tools.md](41-lsp-agent-tools.md) | ✅ Complete | LSP agent tools + shell spill + compaction tool retention |
 | [43-v-next-release-fixes.md](43-v-next-release-fixes.md) | ✅ Implemented | Model selector, attachment chips (native OS drop, icons, click-to-open), settings polish, compaction defaults, version bar |
 | [44-editor-actions-browser-tab.md](44-editor-actions-browser-tab.md) | 🔶 Partial | Editor `···` menu, browser tab + inspector; **pending:** untitled-file Save As (`pick_save_path`) |
-| [45-security-hardening-and-capability-expansion.md](45-security-hardening-and-capability-expansion.md) | 🔶 Partially shipped (§2.1 trust gate ✅, §4.1 `str_replace` ✅, §4.7 web access toggle 🔶 UI/schema-level only) | Remaining open: narrow-only tool policy (§2.2), enforcement audits (§3.x), execution-layer web-access block, capability roadmap |
+| [45-security-hardening-and-capability-expansion.md](45-security-hardening-and-capability-expansion.md) | 🔶 Partially shipped (§2.1 trust gate ✅, §4.1 `str_replace` ✅, §4.7 web access toggle ✅ incl. execution-layer block in `toolRunner.ts` `executeTool`) | Remaining open: narrow-only tool policy (§2.2), enforcement audits (§3.x), capability roadmap |
 | [48-remote-input-bridge.md](48-remote-input-bridge.md) | 📋 Draft | Remote prompts via Telegram/Discord/iMessage; headless agent turn (Phase 0), pairing + allowlist, remote tool-policy profiles |
 | [52-agent-run-stability.md](52-agent-run-stability.md) | ✅ Implemented (§6 future work open) | Streaming render throttle, markdown parse cap, crash-restore of workspace, raised tool caps (100 steps / 300 calls) + migration |
 | [53-system-tray-desktop-assistant.md](53-system-tray-desktop-assistant.md) | 📋 Proposed | Background tray window, global hotkey summon, system-scope tools + trust gating for a desktop assistant |
 | [54-project-hub-notes-boards.md](54-project-hub-notes-boards.md) | 📋 Proposed | Cross-kind project registry (code/KiCad/hardware/notes), global notes vault, per-project kanban boards, Raycast-style command palette — independent of 53's system-write tools |
+| [55-pluggable-harness-adapters.md](55-pluggable-harness-adapters.md) | 📋 Proposed | `HarnessAdapter` interface + normalized `HarnessEvent` stream; extract built-in loop from `ChatPane`; process-bridge adapters for DeepSeek Harness / OpenClaw; external-trust badge |
+| [56-configurable-panel-layout.md](56-configurable-panel-layout.md) | ✅ Implemented | Settings → General → Chat position (Left/Right); CSS `order` swap of chat/explorer columns + tab strip; resize handles remapped via `paneForEdge()`; `settings.layout.chatSide` |
+| [57-assistant-spotlight-mode.md](57-assistant-spotlight-mode.md) | 📋 Proposed | Raycast-style Spotlight surface + global hotkey (`Cmd+Space`, collision-check fallback); persistent Home workspace; use-case action groups; `web_search` tool; assistant memory; onboarding expansion |
 
 ### Editor & Git
 

@@ -30,6 +30,7 @@
   let editorUniformTabWidth = $state(initial.editor.uniformTabWidth);
   let editorUniformTabWidthPx = $state(initial.editor.uniformTabWidthPx);
   let includeWorkspaceInChat = $state(initial.includeWorkspaceInChat);
+  let chatSide = $state<"left" | "right">(initial.layout.chatSide);
 
   function persistHeaderTabWidthPx() {
     const px = normalizeUniformTabWidthPx(editorUniformTabWidthPx);
@@ -105,6 +106,24 @@
   </p>
 
   <p class="group-label">Chat</p>
+  <label class="field">
+    <span class="name">Chat position</span>
+    <select
+      class="input"
+      value={chatSide}
+      onchange={(e) => {
+        chatSide = (e.currentTarget as HTMLSelectElement).value === "right" ? "right" : "left";
+        settings.setChatSide(chatSide);
+      }}
+    >
+      <option value="left">Left</option>
+      <option value="right">Right</option>
+    </select>
+  </label>
+  <p class="note muted">
+    Which side of the workbench the chat panel sits on. The file explorer moves to the opposite
+    side to match.
+  </p>
   <label class="field checkbox-field">
     <input
       type="checkbox"

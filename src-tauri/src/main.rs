@@ -12,7 +12,7 @@ use modules::commands::{
     read_project_state, read_system_prompt, read_workspace_lock, release_active_lock_sync, release_workspace_lock,
     write_app_settings, write_onboarding_complete, take_is_webview_reload, SessionLoads,
     rename_entry, run_shell, watch_workspace, web_fetch, write_file, write_project_state,
-    write_system_prompt, ensure_system_prompts_layout, ensure_skill_dir,
+    write_system_prompt, ensure_system_prompts_layout, ensure_skill_dir, ensure_assistant_home,
 };
 use modules::lsp::{spawn_lsp, lsp_send, lsp_stop, stop_all_lsp};
 use modules::pty::{pty_close, pty_create, pty_resize, pty_write};
@@ -99,6 +99,7 @@ fn main() {
             write_system_prompt,
             ensure_system_prompts_layout,
             ensure_skill_dir,
+            ensure_assistant_home,
             read_project_state,
             write_project_state,
             icon_pack_get_dir,

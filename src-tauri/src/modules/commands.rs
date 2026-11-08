@@ -265,6 +265,19 @@ pub fn add_recent_project(path: String) -> Result<(), String> {
     std::fs::write(&file, json).map_err(|e| e.to_string())
 }
 
+/// Resolves the persistent "assistant home" workspace (`~/Spacebar`), creating it
+/// if missing, and returns its absolute path. Backs the Welcome screen's assistant
+/// launch: a real sandboxed root that is a launching pad for terminal / search /
+/// personal-assistant tasks rather than a specific project.
+/// See docs/specs/57-assistant-spotlight-mode.md §4.
+#[tauri::command]
+pub fn ensure_assistant_home() -> Result<String, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Could not resolve home directory".to_string())?;
+    let dir = home.join("Spacebar");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
 /// Shared, app-wide settings file (API keys, model config, appearance, …).
 ///
 /// Lives in the config dir — NOT in the per-window WebView localStorage — so it

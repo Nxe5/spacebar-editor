@@ -109,6 +109,21 @@ function normalizeEditorSettings(parsed: Partial<EditorSettings> | undefined): E
   };
 }
 
+/** Which side of the workbench the chat column sits on (spec 56). */
+export type ChatSide = "left" | "right";
+
+export type LayoutSettings = {
+  chatSide: ChatSide;
+};
+
+export const DEFAULT_LAYOUT_SETTINGS: LayoutSettings = {
+  chatSide: "left",
+};
+
+function normalizeLayoutSettings(parsed: Partial<LayoutSettings> | undefined): LayoutSettings {
+  return { chatSide: parsed?.chatSide === "right" ? "right" : "left" };
+}
+
 export interface ModelConfig {
   id: string;
   name: string;
@@ -177,6 +192,8 @@ export type SettingsState = {
   ollamaServerTemplate: OllamaServerTemplate;
   llamacppServerTemplate: LlamacppServerTemplate;
   editor: EditorSettings;
+  /** Workbench layout preferences (chat side, …). */
+  layout: LayoutSettings;
   /** Include workspace path block in chat mode system prompt (default off). */
   includeWorkspaceInChat: boolean;
   readFileCap: ReadFileCapSettings;
@@ -281,6 +298,7 @@ function createSettingsStore() {
     ollamaServerTemplate: { ...DEFAULT_OLLAMA_SERVER_TEMPLATE },
     llamacppServerTemplate: { ...DEFAULT_LLAMACPP_SERVER_TEMPLATE },
     editor: { ...DEFAULT_EDITOR_SETTINGS },
+    layout: { ...DEFAULT_LAYOUT_SETTINGS },
     includeWorkspaceInChat: false,
     readFileCap: { ...DEFAULT_READ_FILE_CAP },
     providerModelDefaults: structuredClone(DEFAULT_PROVIDER_MODEL_DEFAULTS),
@@ -372,6 +390,7 @@ function createSettingsStore() {
       ollamaServerTemplate: normalizeOllamaServerTemplate(parsed.ollamaServerTemplate),
       llamacppServerTemplate: normalizeLlamacppServerTemplate(parsed.llamacppServerTemplate),
       editor: normalizeEditorSettings(parsed.editor),
+      layout: normalizeLayoutSettings(parsed.layout),
       includeWorkspaceInChat: parsed.includeWorkspaceInChat === true,
       readFileCap: normalizeReadFileCap(parsed.readFileCap),
       providerModelDefaults: providerDefaults,
@@ -725,6 +744,12 @@ function createSettingsStore() {
       update((state) => ({
         ...state,
         editor: normalizeEditorSettings({ ...state.editor, ...editor }),
+      }));
+    },
+    setChatSide: (chatSide: ChatSide) => {
+      update((state) => ({
+        ...state,
+        layout: normalizeLayoutSettings({ ...state.layout, chatSide }),
       }));
     },
     setInspectorHighlightColor: (color: string) => {

@@ -6,6 +6,7 @@
     getRecentProjects,
     isTauriAvailable,
     openExternalUrl,
+    ensureAssistantHome,
   } from "$lib/ipc";
   import { applyWorkspaceFolder } from "$lib/workspace";
   import { files } from "$lib/stores/files";
@@ -46,6 +47,20 @@
     }
   }
 
+  async function openAssistantHome() {
+    if (opening) return;
+    opening = true;
+    try {
+      const path = await ensureAssistantHome();
+      await applyWorkspaceFolder(path);
+    } catch (e) {
+      console.error("[workspace] open assistant home failed:", e);
+      toast.error(String(e));
+    } finally {
+      opening = false;
+    }
+  }
+
   async function openRecent(path: string) {
     if (opening) return;
     opening = true;
@@ -80,7 +95,21 @@
         >
           {opening ? "Opening…" : "Open project folder"}
         </button>
+        <button
+          type="button"
+          class="btn secondary"
+          onclick={openAssistantHome}
+          disabled={opening || !desktop}
+          title="Open your home workspace (~/Spacebar) — a launching pad for terminal, search, and personal-assistant tasks with no specific project"
+        >
+          Assistant (home)
+        </button>
       </div>
+      <p class="action-hint">
+        Open a project to work on code, or launch the <strong>assistant</strong> in your home
+        workspace — a launching pad for terminal, search, and personal tasks with no specific
+        project.
+      </p>
 
       {#if recentProjects.length > 0}
         <div class="recents">
@@ -209,9 +238,30 @@
     border-color: #555;
   }
 
+  .btn.secondary {
+    background: transparent;
+    border-color: #404040;
+    color: #c5c5c5;
+  }
+
+  .btn.secondary:hover:not(:disabled) {
+    background: var(--accent, #2d2d30);
+    border-color: #555;
+    color: #e5e5e5;
+  }
+
   .btn:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+
+  .action-hint {
+    margin: 4px 0 0;
+    max-width: 340px;
+    text-align: center;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--muted-foreground, #808080);
   }
 
   .recents {

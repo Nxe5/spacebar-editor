@@ -94,6 +94,13 @@ export async function pickWorkspaceFolder(): Promise<string | null> {
   return invoke<string | null>("pick_workspace_folder");
 }
 
+/** Resolves (creating if missing) the persistent assistant "home" workspace
+ *  (`~/Spacebar`) and returns its absolute path. Spec 57 §4. */
+export async function ensureAssistantHome(): Promise<string> {
+  await ensureTauriApi();
+  return invoke<string>("ensure_assistant_home");
+}
+
 export function isTauriAvailable(): boolean {
   return isTauri;
 }
