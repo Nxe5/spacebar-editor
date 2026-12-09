@@ -6,6 +6,7 @@
   import { toast } from "svelte-sonner";
   import ChatPane from "../agent/ChatPane.svelte";
   import ChatTabBar from "../agent/ChatTabBar.svelte";
+  import AgentRosterPanel from "../agent/AgentRosterPanel.svelte";
   import RightSidebar from "../explorer/RightSidebar.svelte";
   import CenterWorkbench from "./CenterWorkbench.svelte";
   import WorkbenchTabBar from "./WorkbenchTabBar.svelte";
@@ -97,6 +98,7 @@
 
   let settingsOpen = $state(false);
   let feedbackOpen = $state(false);
+  let agentRosterOpen = $state(false);
   /** First-run wizard: theme → provider → project. Resolved from the shared config
    *  file in onMount (starts hidden so it never flashes for returning users). */
   let showOnboarding = $state(false);
@@ -256,7 +258,7 @@
   });
 
   $effect(() => {
-    setWorkbenchModalScrollLock(settingsOpen || feedbackOpen);
+    setWorkbenchModalScrollLock(settingsOpen || feedbackOpen || agentRosterOpen);
   });
 
   // Consume one-shot layout override (e.g. from CLI file-open mode).
@@ -409,6 +411,11 @@
     feedbackOpen = true;
   }
 
+  function openAgentRosterModal() {
+    setWorkbenchModalScrollLock(true);
+    agentRosterOpen = true;
+  }
+
   function onGlobalKeydown(ev: KeyboardEvent) {
     dispatchWithOverrides(ev, {
       toggleChat: () => (showLeftPanel = !showLeftPanel),
@@ -452,7 +459,7 @@
     <div class="workbench-tab-strip-host">
       <div class="workbench-tab-strip" role="toolbar" aria-label="Chat and editor tabs" data-chat-side={chatSide}>
         <div class="workbench-tab-strip__chat flex min-h-0 min-w-0 max-w-[min(28rem,48vw)] shrink overflow-hidden">
-          <ChatTabBar />
+          <ChatTabBar onOpenAgentPicker={openAgentRosterModal} />
         </div>
         <div class="workbench-tab-strip__divider" aria-hidden="true"></div>
         <div class="workbench-tab-strip__editor workbench-tab-row-track">
@@ -552,12 +559,22 @@
     onOpenSettings={openSettingsModal}
     onOpenFeedback={openFeedbackModal}
     onToggleWebAccess={() => chat.toggleWebAccessForActiveSession()}
+    onOpenAgentRoster={openAgentRosterModal}
   />
   {/if}
 </div>
 
 <SettingsPane open={settingsOpen} onClose={() => (settingsOpen = false)} />
 <FeedbackDialog open={feedbackOpen} onClose={() => (feedbackOpen = false)} />
+<AgentRosterPanel
+  open={agentRosterOpen}
+  onClose={() => (agentRosterOpen = false)}
+  onSelect={(agentId) => {
+    const sessionId = chat.getOrCreateSessionForAgent(agentId);
+    chat.setActiveSession(sessionId);
+    agentRosterOpen = false;
+  }}
+/>
 <WorkspaceLockDialog />
 <WorkspaceTrustDialog />
 <UpdateAvailableDialog />

@@ -1,4 +1,4 @@
-import { writable, derived } from "svelte/store";
+import { writable, derived, get } from "svelte/store";
 import { normalizeFilePath } from "../fsPath";
 
 export interface FileEntry {
@@ -19,6 +19,12 @@ export interface OpenFile {
   diffBase?: string;
   /** Buffer only — not written to disk until save (New file). */
   pendingOnDisk?: boolean;
+  /**
+   * External revision: bumped when content is replaced from outside the editor
+   * (disk reload, agent write, rewind). Editor keystrokes do NOT bump it, so the
+   * editor can tell "someone else changed this buffer" from "the user typed".
+   */
+  rev?: number;
 }
 
 function createFilesStore() {
@@ -107,7 +113,9 @@ function createFilesStore() {
             ...state,
             activeFilePath: canon,
             openFiles: state.openFiles.map((f) =>
-              normalizeFilePath(f.path) === canon ? { ...stored } : f
+              normalizeFilePath(f.path) === canon
+                ? { ...stored, rev: (f.rev ?? 0) + 1 }
+                : f
             ),
           };
         }
@@ -139,6 +147,20 @@ function createFilesStore() {
         ...state,
         openFiles: state.openFiles.map((f) =>
           normalizeFilePath(f.path) === canon ? { ...f, content, isDirty: true } : f
+        ),
+      }));
+    },
+    /** Raise the dirty flag. Does not emit if the file is already dirty or unknown. */
+    markDirty: (path: string) => {
+      const canon = normalizeFilePath(path);
+      const current = get({ subscribe }).openFiles.find(
+        (f) => normalizeFilePath(f.path) === canon
+      );
+      if (!current || current.isDirty) return;
+      update((state) => ({
+        ...state,
+        openFiles: state.openFiles.map((f) =>
+          normalizeFilePath(f.path) === canon ? { ...f, isDirty: true } : f
         ),
       }));
     },

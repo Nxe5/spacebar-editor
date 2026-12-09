@@ -31,6 +31,7 @@ const CORE_TOOLS = [
   "lsp_workspace_symbols",
   "lsp_get_diagnostics",
   "switch_mode",
+  "send_message",
 ];
 
 describe("toolDefinitions", () => {

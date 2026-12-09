@@ -37,24 +37,35 @@ fn resolve_path(workspace_root: Option<&str>, path: &str) -> Result<String, Stri
 }
 
 #[tauri::command]
-pub fn list_dir(workspace_root: Option<String>, path: String) -> Result<Vec<FileEntry>, String> {
+pub async fn list_dir(workspace_root: Option<String>, path: String) -> Result<Vec<FileEntry>, String> {
+    crate::modules::blocking::run_blocking(move || list_dir_sync(workspace_root, path)).await
+}
+
+fn list_dir_sync(workspace_root: Option<String>, path: String) -> Result<Vec<FileEntry>, String> {
+    let _perf = crate::modules::perf::timer("list_dir");
     let safe = resolve_path(workspace_root.as_deref(), &path)?;
     list_directory(&safe)
 }
 
 #[tauri::command]
-pub fn read_file(
-    workspace_root: Option<String>,
-    path: String,
-    start_line: Option<u32>,
-    max_lines: Option<u32>,
-) -> Result<ReadFileResult, String> {
+pub async fn read_file(workspace_root: Option<String>, path: String, start_line: Option<u32>, max_lines: Option<u32>) -> Result<ReadFileResult, String> {
+    crate::modules::blocking::run_blocking(move || read_file_sync(workspace_root, path, start_line, max_lines)).await
+}
+
+fn read_file_sync(workspace_root: Option<String>, path: String, start_line: Option<u32>, max_lines: Option<u32>) -> Result<ReadFileResult, String> {
+    let _perf = crate::modules::perf::timer("read_file");
     let safe = resolve_path(workspace_root.as_deref(), &path)?;
     read_file_ranged(&safe, start_line, max_lines)
 }
 
 #[tauri::command]
-pub fn write_file(workspace_root: Option<String>, path: String, contents: String) -> Result<String, String> {
+pub async fn write_file(workspace_root: Option<String>, path: String, contents: String) -> Result<String, String> {
+    crate::modules::blocking::run_blocking(move || write_file_sync(workspace_root, path, contents)).await
+}
+
+fn write_file_sync(workspace_root: Option<String>, path: String, contents: String) -> Result<String, String> {
+    let _perf = crate::modules::perf::timer("write_file");
+    let _fs = crate::modules::blocking::fs_write();
     let safe = resolve_path(workspace_root.as_deref(), &path)
         .map_err(|e| format!("resolve_path failed for '{path}': {e}"))?;
     write_file_contents(&safe, &contents)
@@ -62,26 +73,49 @@ pub fn write_file(workspace_root: Option<String>, path: String, contents: String
 }
 
 #[tauri::command]
-pub fn create_dir(workspace_root: Option<String>, path: String) -> Result<(), String> {
+pub async fn create_dir(workspace_root: Option<String>, path: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || create_dir_sync(workspace_root, path)).await
+}
+
+fn create_dir_sync(workspace_root: Option<String>, path: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("create_dir");
+    let _fs = crate::modules::blocking::fs_write();
     let safe = resolve_path(workspace_root.as_deref(), &path)?;
     create_directory(&safe)
 }
 
 #[tauri::command]
-pub fn rename_entry(workspace_root: Option<String>, from: String, to: String) -> Result<(), String> {
+pub async fn rename_entry(workspace_root: Option<String>, from: String, to: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || rename_entry_sync(workspace_root, from, to)).await
+}
+
+fn rename_entry_sync(workspace_root: Option<String>, from: String, to: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("rename_entry");
+    let _fs = crate::modules::blocking::fs_write();
     let safe_from = resolve_path(workspace_root.as_deref(), &from)?;
     let safe_to = resolve_path(workspace_root.as_deref(), &to)?;
     rename_path(&safe_from, &safe_to)
 }
 
 #[tauri::command]
-pub fn delete_entry(workspace_root: Option<String>, path: String) -> Result<(), String> {
+pub async fn delete_entry(workspace_root: Option<String>, path: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || delete_entry_sync(workspace_root, path)).await
+}
+
+fn delete_entry_sync(workspace_root: Option<String>, path: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("delete_entry");
+    let _fs = crate::modules::blocking::fs_write();
     let safe = resolve_path(workspace_root.as_deref(), &path)?;
     delete_path(&safe)
 }
 
 #[tauri::command]
-pub fn path_exists(workspace_root: Option<String>, path: String) -> Result<bool, String> {
+pub async fn path_exists(workspace_root: Option<String>, path: String) -> Result<bool, String> {
+    crate::modules::blocking::run_blocking(move || path_exists_sync(workspace_root, path)).await
+}
+
+fn path_exists_sync(workspace_root: Option<String>, path: String) -> Result<bool, String> {
+    let _perf = crate::modules::perf::timer("path_exists");
     let safe = resolve_path(workspace_root.as_deref(), &path)?;
     path_exists_inner(&safe)
 }
@@ -140,88 +174,176 @@ pub fn reveal_in_os(path: String, reveal: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn find_files(
-    workspace_path: String,
-    glob_pattern: String,
-    max_results: Option<usize>,
-) -> Result<Vec<String>, String> {
+pub async fn find_files(workspace_path: String, glob_pattern: String, max_results: Option<usize>) -> Result<Vec<String>, String> {
+    crate::modules::blocking::run_blocking(move || find_files_sync(workspace_path, glob_pattern, max_results)).await
+}
+
+fn find_files_sync(workspace_path: String, glob_pattern: String, max_results: Option<usize>) -> Result<Vec<String>, String> {
+    let _perf = crate::modules::perf::timer("find_files");
     find_files_inner(&workspace_path, &glob_pattern, max_results.unwrap_or(100))
 }
 
 #[tauri::command]
-pub fn list_dir_tree(
-    workspace_root: Option<String>,
-    path: String,
-    max_depth: Option<usize>,
-    max_entries: Option<usize>,
-) -> Result<Vec<FileEntry>, String> {
+pub async fn list_dir_tree(workspace_root: Option<String>, path: String, max_depth: Option<usize>, max_entries: Option<usize>) -> Result<Vec<FileEntry>, String> {
+    crate::modules::blocking::run_blocking(move || list_dir_tree_sync(workspace_root, path, max_depth, max_entries)).await
+}
+
+fn list_dir_tree_sync(workspace_root: Option<String>, path: String, max_depth: Option<usize>, max_entries: Option<usize>) -> Result<Vec<FileEntry>, String> {
+    let _perf = crate::modules::perf::timer("list_dir_tree");
     let safe = resolve_path(workspace_root.as_deref(), &path)?;
     list_dir_tree_inner(&safe, max_depth.unwrap_or(3), max_entries.unwrap_or(500))
 }
 
 #[tauri::command]
-pub fn web_fetch(url: String, allowed_hosts: Vec<String>, max_bytes: Option<usize>) -> Result<String, String> {
+pub async fn web_fetch(url: String, allowed_hosts: Vec<String>, max_bytes: Option<usize>) -> Result<String, String> {
+    crate::modules::blocking::run_blocking(move || web_fetch_sync(url, allowed_hosts, max_bytes)).await
+}
+
+fn web_fetch_sync(url: String, allowed_hosts: Vec<String>, max_bytes: Option<usize>) -> Result<String, String> {
+    let _perf = crate::modules::perf::timer("web_fetch");
     web_fetch_inner(&url, &allowed_hosts, max_bytes.unwrap_or(64_000))
 }
 
 #[tauri::command]
-pub fn git_current_branch(repo_path: String) -> Result<Option<String>, String> {
+pub async fn git_current_branch(repo_path: String) -> Result<Option<String>, String> {
+    crate::modules::blocking::run_blocking(move || git_current_branch_sync(repo_path)).await
+}
+
+fn git_current_branch_sync(repo_path: String) -> Result<Option<String>, String> {
+    let _perf = crate::modules::perf::timer("git_current_branch");
+    let _git = crate::modules::blocking::git_read();
     git_current_branch_inner(&repo_path)
 }
 
 #[tauri::command]
-pub fn git_status(repo_path: String) -> Result<Vec<GitPathStatus>, String> {
-    git_status_inner(&repo_path)
+pub async fn git_status(repo_path: String) -> Result<Vec<GitPathStatus>, String> {
+    crate::modules::blocking::run_blocking(move || git_status_sync(repo_path)).await
+}
+
+static GIT_STATUS_FLIGHT: std::sync::LazyLock<
+    crate::modules::blocking::SingleFlight<Result<Vec<GitPathStatus>, String>>,
+> = std::sync::LazyLock::new(crate::modules::blocking::SingleFlight::new);
+
+/// FileTree, GitPanel and StatusBar all request status on every refresh; share
+/// one scan between concurrent callers. The generation in the key keeps a
+/// caller that arrives after a git write from joining a pre-write scan.
+fn git_status_sync(repo_path: String) -> Result<Vec<GitPathStatus>, String> {
+    let _perf = crate::modules::perf::timer("git_status");
+    let key = format!("{}#{}", repo_path, crate::modules::blocking::git_generation());
+    GIT_STATUS_FLIGHT.run(&key, || {
+        let _git = crate::modules::blocking::git_read();
+        git_status_inner(&repo_path)
+    })
 }
 
 #[tauri::command]
-pub fn git_diff(repo_path: String, path: Option<String>) -> Result<String, String> {
+pub async fn git_diff(repo_path: String, path: Option<String>) -> Result<String, String> {
+    crate::modules::blocking::run_blocking(move || git_diff_sync(repo_path, path)).await
+}
+
+fn git_diff_sync(repo_path: String, path: Option<String>) -> Result<String, String> {
+    let _perf = crate::modules::perf::timer("git_diff");
+    let _git = crate::modules::blocking::git_read();
     git_diff_inner(&repo_path, path.as_deref())
 }
 
 #[tauri::command]
-pub fn git_stage(repo_path: String, path: String) -> Result<(), String> {
+pub async fn git_stage(repo_path: String, path: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || git_stage_sync(repo_path, path)).await
+}
+
+fn git_stage_sync(repo_path: String, path: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("git_stage");
+    let _git = crate::modules::blocking::git_write();
     git_stage_inner(&repo_path, &path)
 }
 
 #[tauri::command]
-pub fn git_unstage(repo_path: String, path: String) -> Result<(), String> {
+pub async fn git_unstage(repo_path: String, path: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || git_unstage_sync(repo_path, path)).await
+}
+
+fn git_unstage_sync(repo_path: String, path: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("git_unstage");
+    let _git = crate::modules::blocking::git_write();
     git_unstage_inner(&repo_path, &path)
 }
 
 #[tauri::command]
-pub fn git_commit(repo_path: String, message: String) -> Result<String, String> {
+pub async fn git_commit(repo_path: String, message: String) -> Result<String, String> {
+    crate::modules::blocking::run_blocking(move || git_commit_sync(repo_path, message)).await
+}
+
+fn git_commit_sync(repo_path: String, message: String) -> Result<String, String> {
+    let _perf = crate::modules::perf::timer("git_commit");
+    let _git = crate::modules::blocking::git_write();
     git_commit_inner(&repo_path, &message)
 }
 
 #[tauri::command]
-pub fn git_log(repo_path: String, limit: Option<usize>) -> Result<Vec<GitLogEntry>, String> {
+pub async fn git_log(repo_path: String, limit: Option<usize>) -> Result<Vec<GitLogEntry>, String> {
+    crate::modules::blocking::run_blocking(move || git_log_sync(repo_path, limit)).await
+}
+
+fn git_log_sync(repo_path: String, limit: Option<usize>) -> Result<Vec<GitLogEntry>, String> {
+    let _perf = crate::modules::perf::timer("git_log");
+    let _git = crate::modules::blocking::git_read();
     git_log_inner(&repo_path, limit.unwrap_or(32))
 }
 
 #[tauri::command]
-pub fn git_file_at_head(repo_path: String, path: String) -> Result<Option<String>, String> {
+pub async fn git_file_at_head(repo_path: String, path: String) -> Result<Option<String>, String> {
+    crate::modules::blocking::run_blocking(move || git_file_at_head_sync(repo_path, path)).await
+}
+
+fn git_file_at_head_sync(repo_path: String, path: String) -> Result<Option<String>, String> {
+    let _perf = crate::modules::perf::timer("git_file_at_head");
+    let _git = crate::modules::blocking::git_read();
     git_file_at_head_inner(&repo_path, &path)
 }
 
 #[tauri::command]
-pub fn git_discard(repo_path: String, path: String) -> Result<(), String> {
+pub async fn git_discard(repo_path: String, path: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || git_discard_sync(repo_path, path)).await
+}
+
+fn git_discard_sync(repo_path: String, path: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("git_discard");
+    let _git = crate::modules::blocking::git_write();
     git_discard_inner(&repo_path, &path)
 }
 
 #[tauri::command]
-pub fn git_create_checkpoint(repo_path: String, ref_suffix: String) -> Result<String, String> {
+pub async fn git_create_checkpoint(repo_path: String, ref_suffix: String) -> Result<String, String> {
+    crate::modules::blocking::run_blocking(move || git_create_checkpoint_sync(repo_path, ref_suffix)).await
+}
+
+fn git_create_checkpoint_sync(repo_path: String, ref_suffix: String) -> Result<String, String> {
+    let _perf = crate::modules::perf::timer("git_create_checkpoint");
+    let _git = crate::modules::blocking::git_write();
     git_create_checkpoint_inner(&repo_path, &ref_suffix)
 }
 
 #[tauri::command]
-pub fn git_restore_checkpoint(repo_path: String, oid: String) -> Result<(), String> {
+pub async fn git_restore_checkpoint(repo_path: String, oid: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || git_restore_checkpoint_sync(repo_path, oid)).await
+}
+
+fn git_restore_checkpoint_sync(repo_path: String, oid: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("git_restore_checkpoint");
+    let _git = crate::modules::blocking::git_write();
     git_restore_checkpoint_inner(&repo_path, &oid)
 }
 
 #[tauri::command]
-pub fn git_is_repo(repo_path: String) -> bool {
-    git_is_repo_inner(&repo_path)
+pub async fn git_is_repo(repo_path: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::modules::perf::timer("git_is_repo");
+        let _git = crate::modules::blocking::git_read();
+        git_is_repo_inner(&repo_path)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn workspace_override_file() -> Option<PathBuf> {
@@ -305,6 +427,57 @@ pub fn write_app_settings(contents: String) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(&file, contents).map_err(|e| e.to_string())
+}
+
+/// Global, non-project-scoped agent registry — survives workspace/folder switches so an
+/// Orchestrator agent can reference Worker agents bound to different repos.
+fn agents_registry_file() -> Option<PathBuf> {
+    dirs::config_local_dir().map(|d| d.join("sidebar").join("agents.json"))
+}
+
+/// Returns the persisted agent registry JSON blob, or `None` if no file exists yet.
+#[tauri::command]
+pub fn read_agents_registry() -> Option<String> {
+    let file = agents_registry_file()?;
+    std::fs::read_to_string(&file).ok()
+}
+
+/// Persists the agent registry JSON blob to the shared config file. Uses an atomic
+/// temp-file-then-rename write (unlike `write_app_settings`) since losing agent role/tool-policy
+/// configuration is costlier to the user than losing a settings tweak.
+#[tauri::command]
+pub fn write_agents_registry(contents: String) -> Result<(), String> {
+    let file = agents_registry_file()
+        .ok_or_else(|| "Could not resolve config directory".to_string())?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::modules::project_state::atomic_write(&file, &contents)
+}
+
+/// Global inbox/delivery-trace for inter-agent messaging — pending deliveries resume on next
+/// launch instead of sitting inert until an unrelated message happens to wake that agent again.
+fn agent_inbox_file() -> Option<PathBuf> {
+    dirs::config_local_dir().map(|d| d.join("sidebar").join("agent_inbox.json"))
+}
+
+/// Returns the persisted inbox/trace JSON blob, or `None` if no file exists yet.
+#[tauri::command]
+pub fn read_agent_inbox() -> Option<String> {
+    let file = agent_inbox_file()?;
+    std::fs::read_to_string(&file).ok()
+}
+
+/// Persists the inbox/trace JSON blob. Atomic write, same rationale as the agents registry:
+/// losing pending delegation state is costlier than losing a settings tweak.
+#[tauri::command]
+pub fn write_agent_inbox(contents: String) -> Result<(), String> {
+    let file = agent_inbox_file()
+        .ok_or_else(|| "Could not resolve config directory".to_string())?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::modules::project_state::atomic_write(&file, &contents)
 }
 
 /// Tracks which window labels have already loaded their webview in THIS process.
@@ -535,15 +708,17 @@ pub struct GrepMatch {
     pub line_content: String,
 }
 
+/// Stop ripgrep once this many matching lines were read (callers show far fewer).
+const MAX_GREP_MATCHES: usize = 2000;
+
 #[tauri::command]
-pub fn grep_workspace(
-    workspace_path: String,
-    pattern: String,
-    file_glob: Option<String>,
-    case_sensitive: Option<bool>,
-    is_regex: Option<bool>,
-    whole_word: Option<bool>,
-) -> Result<Vec<GrepMatch>, String> {
+pub async fn grep_workspace(workspace_path: String, pattern: String, file_glob: Option<String>, case_sensitive: Option<bool>, is_regex: Option<bool>, whole_word: Option<bool>) -> Result<Vec<GrepMatch>, String> {
+    crate::modules::blocking::run_blocking(move || grep_workspace_sync(workspace_path, pattern, file_glob, case_sensitive, is_regex, whole_word)).await
+}
+
+fn grep_workspace_sync(workspace_path: String, pattern: String, file_glob: Option<String>, case_sensitive: Option<bool>, is_regex: Option<bool>, whole_word: Option<bool>) -> Result<Vec<GrepMatch>, String> {
+    let _perf = crate::modules::perf::timer("grep_workspace");
+    let _permit = crate::modules::blocking::GREP.acquire();
     let ws = Path::new(&workspace_path);
     if !ws.is_dir() {
         return Err(format!("Workspace path is not a directory: {workspace_path}"));
@@ -553,7 +728,10 @@ pub fn grep_workspace(
     cmd.arg("--line-number")
         .arg("--no-heading")
         .arg("--color=never")
-        .arg("--max-count=500");
+        .arg("--max-count=500")
+        // Minified bundles can be one multi-megabyte line; keep results small.
+        .arg("--max-columns=1000")
+        .arg("--max-columns-preview");
 
     // Case: default is case-insensitive (smart-case); explicit true = sensitive.
     match case_sensitive {
@@ -577,7 +755,7 @@ pub fn grep_workspace(
 
     cmd.arg(&pattern).arg(&workspace_path);
 
-    let output = cmd.output().map_err(|e| {
+    let out = crate::modules::shell_exec::run_lines_capped(cmd, MAX_GREP_MATCHES).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "ripgrep (rg) not found. Install it (e.g. `brew install ripgrep`) and make sure it's on your PATH.".to_string()
         } else {
@@ -585,18 +763,16 @@ pub fn grep_workspace(
         }
     })?;
 
-    if !output.status.success() && output.stdout.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("No such file or directory") || stderr.contains("not found") {
+    if !out.success && out.lines.is_empty() {
+        if out.stderr.contains("No such file or directory") || out.stderr.contains("not found") {
             return Err("ripgrep (rg) not found. Please install it.".to_string());
         }
         return Ok(vec![]);
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let mut matches = Vec::new();
 
-    for line in stdout.lines() {
+    for line in &out.lines {
         let parts: Vec<&str> = line.splitn(3, ':').collect();
         if parts.len() >= 3 {
             if let Ok(line_num) = parts[1].parse::<u32>() {
@@ -621,11 +797,13 @@ pub struct ShellResult {
 }
 
 #[tauri::command]
-pub fn run_shell(
-    workspace_path: String,
-    command: String,
-    timeout_ms: Option<u64>,
-) -> Result<ShellResult, String> {
+pub async fn run_shell(workspace_path: String, command: String, timeout_ms: Option<u64>) -> Result<ShellResult, String> {
+    crate::modules::blocking::run_blocking(move || run_shell_sync(workspace_path, command, timeout_ms)).await
+}
+
+fn run_shell_sync(workspace_path: String, command: String, timeout_ms: Option<u64>) -> Result<ShellResult, String> {
+    let _perf = crate::modules::perf::timer("run_shell");
+    let _permit = crate::modules::blocking::SHELL.acquire();
     let ws = Path::new(&workspace_path);
     if !ws.is_dir() {
         return Err(format!("Workspace path is not a directory: {workspace_path}"));
@@ -633,53 +811,26 @@ pub fn run_shell(
 
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30000));
 
-    let shell = if cfg!(target_os = "windows") {
-        "cmd"
+    let (shell, shell_arg) = if cfg!(target_os = "windows") {
+        ("cmd", "/C")
     } else {
-        "sh"
-    };
-    let shell_arg = if cfg!(target_os = "windows") {
-        "/C"
-    } else {
-        "-c"
+        ("sh", "-c")
     };
 
-    let mut child = Command::new(shell)
-        .arg(shell_arg)
-        .arg(&command)
-        .current_dir(&workspace_path)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn command: {e}"))?;
-
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output().map_err(|e| e.to_string())?;
-                return Ok(ShellResult {
-                    stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-                    stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-                    exit_code: status.code(),
-                    timed_out: false,
-                });
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    return Ok(ShellResult {
-                        stdout: String::new(),
-                        stderr: format!("Command timed out after {}ms", timeout.as_millis()),
-                        exit_code: None,
-                        timed_out: true,
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("Error waiting for command: {e}")),
-        }
-    }
+    let out = crate::modules::shell_exec::run_command(
+        shell,
+        shell_arg,
+        &command,
+        ws,
+        timeout,
+        crate::modules::shell_exec::MAX_CAPTURE_BYTES,
+    )?;
+    Ok(ShellResult {
+        stdout: out.stdout,
+        stderr: out.stderr,
+        exit_code: out.exit_code,
+        timed_out: out.timed_out,
+    })
 }
 
 const SIDEBAR_DIR: &str = ".sidebar";
@@ -760,7 +911,64 @@ pub fn write_system_prompt(workspace_path: String, content: String) -> Result<()
 }
 
 #[tauri::command]
-pub fn read_project_state(workspace_path: String) -> Result<Option<String>, String> {
+pub async fn write_session_files(
+    workspace_path: String,
+    entries: Vec<crate::modules::project_state::SessionFile>,
+) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || {
+        let _perf = crate::modules::perf::timer("write_session_files");
+        let _fs = crate::modules::blocking::fs_write();
+        crate::modules::project_state::write_session_files(&workspace_path, &entries)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_session_files(
+    workspace_path: String,
+    ids: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    crate::modules::blocking::run_blocking(move || {
+        let _perf = crate::modules::perf::timer("read_session_files");
+        crate::modules::project_state::read_session_files(&workspace_path, &ids)
+    })
+    .await
+}
+
+/// Remove unreferenced session files older than `min_age_secs`.
+#[tauri::command]
+pub async fn prune_session_files(
+    workspace_path: String,
+    keep: Vec<String>,
+    min_age_secs: u64,
+) -> Result<usize, String> {
+    crate::modules::blocking::run_blocking(move || {
+        let _fs = crate::modules::blocking::fs_write();
+        crate::modules::project_state::prune_session_files(
+            &workspace_path,
+            &keep,
+            Duration::from_secs(min_age_secs),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn backup_legacy_project_state(workspace_path: String) -> Result<bool, String> {
+    crate::modules::blocking::run_blocking(move || {
+        let _fs = crate::modules::blocking::fs_write();
+        crate::modules::project_state::backup_legacy_state(&workspace_path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_project_state(workspace_path: String) -> Result<Option<String>, String> {
+    crate::modules::blocking::run_blocking(move || read_project_state_sync(workspace_path)).await
+}
+
+fn read_project_state_sync(workspace_path: String) -> Result<Option<String>, String> {
+    let _perf = crate::modules::perf::timer("read_project_state");
     let dir = sidebar_dir(&workspace_path)?;
     let state_path = dir.join(PROJECT_STATE_FILE);
     if !state_path.exists() {
@@ -772,11 +980,16 @@ pub fn read_project_state(workspace_path: String) -> Result<Option<String>, Stri
 }
 
 #[tauri::command]
-pub fn write_project_state(workspace_path: String, content: String) -> Result<(), String> {
+pub async fn write_project_state(workspace_path: String, content: String) -> Result<(), String> {
+    crate::modules::blocking::run_blocking(move || write_project_state_sync(workspace_path, content)).await
+}
+
+fn write_project_state_sync(workspace_path: String, content: String) -> Result<(), String> {
+    let _perf = crate::modules::perf::timer("write_project_state");
+    let _fs = crate::modules::blocking::fs_write();
     let dir = ensure_sidebar_dir(&workspace_path)?;
     let state_path = dir.join(PROJECT_STATE_FILE);
-    std::fs::write(&state_path, content)
-        .map_err(|e| format!("Failed to write project state: {e}"))
+    crate::modules::project_state::atomic_write(&state_path, &content)
 }
 
 #[tauri::command]

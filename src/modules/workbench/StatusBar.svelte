@@ -12,6 +12,8 @@
   import AppWindowIcon from "phosphor-svelte/lib/AppWindowIcon";
   import { chat, activeSession } from "$lib/stores/chat";
   import Globe from "phosphor-svelte/lib/Globe";
+  import UsersIcon from "phosphor-svelte/lib/UsersIcon";
+  import { agentApprovals } from "$lib/stores/agentApprovals";
   import { workspaceRestricted } from "$lib/workspaceTrust";
 
   const POLL_MS = 10_000;
@@ -30,6 +32,7 @@
     onOpenSettings,
     onOpenFeedback,
     onToggleWebAccess,
+    onOpenAgentRoster,
   }: {
     showLeftPanel?: boolean;
     showRightPanel?: boolean;
@@ -44,6 +47,7 @@
     onOpenSettings?: () => void;
     onOpenFeedback?: () => void;
     onToggleWebAccess?: () => void;
+    onOpenAgentRoster?: () => void;
   } = $props();
 
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -221,6 +225,18 @@
       </button>
       <button
         type="button"
+        class="status-toggle workbench-icon-btn agents-btn"
+        title={$agentApprovals.length > 0 ? `Agents — ${$agentApprovals.length} pending approval${$agentApprovals.length > 1 ? "s" : ""}` : "Agents"}
+        aria-label="Agents"
+        onclick={() => onOpenAgentRoster?.()}
+      >
+        <UsersIcon size={16} />
+        {#if $agentApprovals.length > 0}
+          <span class="agents-approval-dot" aria-hidden="true"></span>
+        {/if}
+      </button>
+      <button
+        type="button"
         class="status-toggle workbench-icon-btn"
         title="Send feedback"
         aria-label="Send feedback"
@@ -374,6 +390,21 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+
+  .agents-btn {
+    position: relative;
+  }
+
+  .agents-approval-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #d29922;
+    box-shadow: 0 0 4px rgba(210, 153, 34, 0.6);
   }
 
 </style>

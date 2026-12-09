@@ -1,5 +1,7 @@
 import { writable, derived, get } from "svelte/store";
 import { loadProjectToolsFile, mergeProjectToolsLayer, mergeProjectToolsLayerDetailed, type ProjectToolsFile } from "../projectTools";
+import { mergeAgentToolsLayer } from "../agentTools";
+import { agents } from "./agents";
 import { ALL_TOOL_NAMES } from "../tools/toolDefinitions";
 import { EMPTY_PARAMETERS_JSON } from "../toolSchema";
 import { normalizeShellRules } from "../shellPolicy";
@@ -217,6 +219,18 @@ export const effectiveToolPolicy = derived(
   [toolPolicy, projectToolsLayer],
   ([$global, $project]) => mergeProjectToolsLayer($global, $project)
 );
+
+/**
+ * Fourth tier of the ratchet (global -> project -> agent): a derived store scoped to one agent,
+ * for UI/agentLoop callers that need the final effective policy for a specific roster agent.
+ * Returns a fresh derived store per call rather than a module singleton since it's parameterized.
+ */
+export function effectiveAgentToolPolicy(agentId: string) {
+  return derived([effectiveToolPolicy, agents], ([$projectEffective, $agents]) => {
+    const agent = $agents.entries.find((a) => a.id === agentId) ?? null;
+    return mergeAgentToolsLayer($projectEffective, agent).state;
+  });
+}
 
 export async function reloadProjectTools(workspacePath: string): Promise<void> {
   const data = await loadProjectToolsFile(workspacePath);

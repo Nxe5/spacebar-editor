@@ -150,6 +150,33 @@ export async function applyWorkspaceFolder(path: string): Promise<boolean> {
 }
 
 /**
+ * Re-list specific folders that are currently shown in the tree (the root and
+ * expanded folders). Used by the file watcher so a change in `src/deep/` updates
+ * that folder instead of reloading everything, and so changes inside expanded
+ * subfolders are not missed. Best-effort per folder: one that vanished is
+ * covered by its parent's refresh.
+ */
+export async function refreshDirectories(workspacePath: string, dirs: string[]): Promise<void> {
+  const root = normalizeFilePath(workspacePath.trim());
+  await Promise.all(
+    dirs.map(async (dir) => {
+      const target = normalizeFilePath(dir);
+      if (target === root) {
+        await refreshWorkspaceTree(root);
+        return;
+      }
+      try {
+        const raw = await listDir(null, target);
+        const children = raw.map((x) => normalizeFileEntry(x as FileEntry & { isDir?: boolean }));
+        files.setChildren(target, children);
+      } catch {
+        /* folder may have been removed */
+      }
+    })
+  );
+}
+
+/**
  * Refresh children under the workspace root, preserving expanded subfolder states.
  * Best-effort: a failed listDir (transient IPC hiccup, unmounted folder, etc.) must
  * never propagate — callers include the agent tool loop and chat rewind, and an

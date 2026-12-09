@@ -1,53 +1,54 @@
 <script lang="ts">
-  import { chat } from "$lib/stores/chat";
+  import { chat, activeSession } from "$lib/stores/chat";
+  import { agents, DEFAULT_STANDALONE_AGENT_ID } from "$lib/stores/agents";
   import { settings } from "$lib/stores/settings";
-  import { tabStripScroll } from "$lib/actions/scrollOverflow";
   import AppIcon from "$lib/components/AppIcon.svelte";
   import ShellTabBubble from "../workbench/ShellTabBubble.svelte";
-  import PlusIcon from "phosphor-svelte/lib/PlusIcon";
+  import UsersIcon from "phosphor-svelte/lib/UsersIcon";
 
-  let tabScroll: HTMLDivElement;
+  let { onOpenAgentPicker }: { onOpenAgentPicker?: () => void } = $props();
 
   let uniformTabWidth = $derived($settings.editor.uniformTabWidth);
   let uniformTabWidthPx = $derived($settings.editor.uniformTabWidthPx);
 
-  function newChat() {
-    chat.newSession();
-  }
-
-  $effect(() => {
-    if (tabScroll && $chat.activeSessionId) {
-      const el = tabScroll.querySelector(`[data-session="${$chat.activeSessionId}"]`);
-      el?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-  });
+  // One chat per agent (no "+ new chat" — selecting a different agent via the picker is how you
+  // switch chats now). The active agent's name/description is resolved for the pill label.
+  let activeAgentId = $derived($activeSession?.agentId ?? DEFAULT_STANDALONE_AGENT_ID);
+  let activeAgentName = $derived(
+    $agents.entries.find((a) => a.id === activeAgentId)?.name ?? "Assistant"
+  );
 </script>
 
 <div class="chat-tab-bar-root">
+  <button
+    type="button"
+    class="hdr-tab-aux-btn"
+    onclick={() => onOpenAgentPicker?.()}
+    title="Switch agent"
+    aria-label="Switch agent"
+  >
+    <UsersIcon size={14} />
+  </button>
   <div class="tab-strip-scroll-wrap">
-    <div class="tabs-scroll" bind:this={tabScroll} use:tabStripScroll role="tablist" aria-label="Chat sessions">
-      {#each $chat.sessions as session (session.id)}
-        <div class="hdr-tab-slot" data-session={session.id}>
+    <div class="tabs-scroll" role="tablist" aria-label="Active chat">
+      {#if $activeSession}
+        <div class="hdr-tab-slot" data-session={$activeSession.id}>
           <ShellTabBubble
-            title={session.title}
-            active={session.id === $chat.activeSessionId}
+            title={`${activeAgentName} — ${$activeSession.title}`}
+            active
             uniformWidth={uniformTabWidth}
             uniformWidthPx={uniformTabWidthPx}
-            allowMiddleClose
-            onActivate={() => chat.setActiveSession(session.id)}
-            onClose={() => chat.closeSession(session.id)}
+            onActivate={() => {}}
+            onClose={() => chat.closeSession($activeSession.id)}
           >
             {#snippet icon()}
               <AppIcon name="chat-lines" size={11} />
             {/snippet}
           </ShellTabBubble>
         </div>
-      {/each}
+      {/if}
     </div>
   </div>
-  <button type="button" class="hdr-tab-aux-btn" onclick={newChat} title="New chat" aria-label="New chat">
-    <PlusIcon size={14} />
-  </button>
 </div>
 
 <style>

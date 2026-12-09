@@ -95,6 +95,7 @@ This directory contains the detailed engineering specifications for Spacebar Edi
 | [55-pluggable-harness-adapters.md](55-pluggable-harness-adapters.md) | 📋 Proposed | `HarnessAdapter` interface + normalized `HarnessEvent` stream; extract built-in loop from `ChatPane`; process-bridge adapters for DeepSeek Harness / OpenClaw; external-trust badge |
 | [56-configurable-panel-layout.md](56-configurable-panel-layout.md) | ✅ Implemented | Settings → General → Chat position (Left/Right); CSS `order` swap of chat/explorer columns + tab strip; resize handles remapped via `paneForEdge()`; `settings.layout.chatSide` |
 | [57-assistant-spotlight-mode.md](57-assistant-spotlight-mode.md) | 📋 Proposed | Raycast-style Spotlight surface + global hotkey (`Cmd+Space`, collision-check fallback); persistent Home workspace; use-case action groups; `web_search` tool; assistant memory; onboarding expansion |
+| [58-performance-and-responsiveness.md](58-performance-and-responsiveness.md) | 🔶 Implemented (GUI validation pending) | Lag/hang program: measure first, async `spawn_blocking` IPC, editor keystroke hot path, per-session persistence, `.gitignore`-aware targeted watcher, chat pane split + virtualization |
 
 ### Editor & Git
 

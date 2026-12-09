@@ -29,11 +29,12 @@ describe("mode store", () => {
       expect(MODE_CONFIG.plan.tools).not.toContain("run_shell");
     });
 
-    it("agent mode has all tools", () => {
-      expect(MODE_CONFIG.agent.tools).toEqual(ALL_TOOL_NAMES);
+    it("agent mode has all tools except send_message (gated to roster agents)", () => {
+      expect(MODE_CONFIG.agent.tools).toEqual(ALL_TOOL_NAMES.filter((n) => n !== "send_message"));
       expect(MODE_CONFIG.agent.tools).toContain("read_file");
       expect(MODE_CONFIG.agent.tools).toContain("write_file");
       expect(MODE_CONFIG.agent.tools).toContain("run_shell");
+      expect(MODE_CONFIG.agent.tools).not.toContain("send_message");
     });
 
     it("each mode has label, description, and basePrompt", () => {
@@ -57,9 +58,9 @@ describe("mode store", () => {
       expect(tools).toEqual([...READ_ONLY_TOOLS, "switch_mode"]);
     });
 
-    it("returns all tools for agent mode", () => {
+    it("returns all tools except send_message for agent mode", () => {
       const tools = getModeTools("agent");
-      expect(tools).toEqual(ALL_TOOL_NAMES);
+      expect(tools).toEqual(ALL_TOOL_NAMES.filter((n) => n !== "send_message"));
     });
   });
 

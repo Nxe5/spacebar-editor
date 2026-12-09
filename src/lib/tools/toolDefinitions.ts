@@ -480,6 +480,23 @@ export const TOOL_DEFINITIONS: Record<string, Tool> = {
       },
     },
   },
+
+  send_message: {
+    type: "function",
+    function: {
+      name: "send_message",
+      description:
+        "Send a message to another agent in the roster. Delivery is asynchronous — this returns immediately once the message is queued, it does not wait for a reply. Standalone agents cannot use this tool or be messaged. Workers may message any other Worker or an Orchestrator; Orchestrators may message any Worker.",
+      parameters: {
+        type: "object",
+        properties: {
+          target_agent_id: { type: "string", description: "Id of the agent to message" },
+          content: { type: "string", description: "The message content" },
+        },
+        required: ["target_agent_id", "content"],
+      },
+    },
+  },
 };
 
 export const ALL_TOOL_NAMES = Object.keys(TOOL_DEFINITIONS);

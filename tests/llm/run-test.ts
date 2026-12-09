@@ -1,18 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { parseToolInput } from "../../src/lib/agent/activity";
-import {
-  appendAssistantToolCalls,
-  appendToolResults,
-  buildProviderMessages,
-} from "../../src/lib/agent/conversation";
-import { recoverToolCallsFromText } from "../../src/lib/agent/textToolCalls";
+import { get } from "svelte/store";
+import { buildProviderMessages } from "../../src/lib/agent/conversation";
 import { streamOneTurn } from "../../src/lib/agent/streamTurn";
 import { getModeTools } from "../../src/lib/stores/mode";
-import { usesNativeToolCalls, type ResolvedModelSettings } from "../../src/lib/modelSettings";
+import type { ResolvedModelSettings } from "../../src/lib/modelSettings";
 import { getToolsForNames } from "../../src/lib/tools/toolDefinitions";
-import type { Message as ChatMessage, StoredToolCall } from "../../src/lib/stores/chat";
-import { shouldContinueAgentStep } from "../../src/lib/agentLimits";
+import type { Message as ChatMessage } from "../../src/lib/stores/chat";
+import { settings as settingsStore } from "../../src/lib/stores/settings";
+import { cloneDefaultToolPolicy } from "../../src/lib/toolPolicy";
+import { runBuiltinTurn } from "../../src/lib/harness/builtin/loop";
+import type { HarnessRunContext, HarnessToolExecutor } from "../../src/lib/harness/types";
 import { resolveEvalSystemPrompt } from "./eval-prompt";
 import { executeEvalTool, type EvalToolContext } from "./eval-tool-runner";
 import type { EvalRunContext, LLMTestCase, LLMTestMetrics, LLMTestResult, ToolCallRecord } from "./types";
@@ -105,47 +103,6 @@ function classifyOutcome(input: {
   return { status: "pass" };
 }
 
-async function executeToolCalls(
-  toolCalls: StoredToolCall[],
-  workspacePath: string,
-  ctx: EvalToolContext,
-  timeoutMs: number
-): Promise<ToolCallRecord[]> {
-  const records: ToolCallRecord[] = [];
-  for (const tc of toolCalls) {
-    const started = Date.now();
-    const args = parseToolInput(tc.arguments);
-    let result: ToolCallRecord;
-    try {
-      const out = await Promise.race([
-        executeEvalTool(tc.name, args, workspacePath, { ...ctx, toolTimeoutMs: timeoutMs }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Tool call timed out after ${timeoutMs}ms`)), timeoutMs)
-        ),
-      ]);
-      result = {
-        toolName: tc.name,
-        args,
-        result: out.output,
-        durationMs: Date.now() - started,
-        success: out.success,
-        errorMessage: out.success ? undefined : out.output,
-      };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      result = {
-        toolName: tc.name,
-        args,
-        result: msg,
-        durationMs: Date.now() - started,
-        success: false,
-        errorMessage: msg,
-      };
-    }
-    records.push(result);
-  }
-  return records;
-}
 
 export async function runChatTest(input: {
   test: LLMTestCase;
@@ -255,9 +212,7 @@ export async function runAgentTest(input: {
 
   const toolNames = resolveToolNames(input.test);
   const tools = getToolsForNames(toolNames);
-  const allowed = new Set(toolNames);
   const modelSettings = input.modelSettings;
-  const nativeTools = usesNativeToolCalls(modelSettings);
   const systemPrompt = resolveEvalSystemPrompt({
     test: input.test,
     workspacePath: input.workspacePath,
@@ -269,117 +224,115 @@ export async function runAgentTest(input: {
     toolTimeoutMs: input.timeouts.toolCall,
   };
 
-  let history = toChatHistory(input.test.messages);
-  let providerMessages = buildProviderMessages(systemPrompt, history);
-  const agentLimits = {
-    maxAgentSteps: input.test.maxAgentSteps ?? input.maxAgentSteps,
-    maxToolCallsPerRun: 0,
-    maxToolsPerTurn: 0,
+  // Started-at timestamps per pending tool-call id, used only to populate ToolCallRecord.durationMs
+  // (the harness event stream doesn't carry timing — that's eval-report-only bookkeeping).
+  const toolCallStarted = new Map<string, number>();
+  // recoveredFromText only appears on the `tool-call` event, not `tool-result` — tracked per id
+  // so it can be attached to the ToolCallRecord once the matching result arrives.
+  const toolCallRecovered = new Set<string>();
+
+  const toolExecutor: HarnessToolExecutor = async (name, args, workspacePath) => {
+    try {
+      const out = await Promise.race([
+        executeEvalTool(name, args, workspacePath, { ...toolCtx, toolTimeoutMs: input.timeouts.toolCall }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Tool call timed out after ${input.timeouts.toolCall}ms`)), input.timeouts.toolCall)
+        ),
+      ]);
+      return { success: out.success, content: out.output };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return { success: false, content: msg };
+    }
   };
 
   const runDeadline = t0 + input.timeouts.agentRun;
+  const controller = new AbortController();
+  const deadlineTimer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(0, runDeadline - t0));
+
+  // A real app settings object, Node-safe (settings.ts falls back to its default state when
+  // `localStorage` is undefined). Endpoint/backend overridden per this test run.
+  const baseSettings = get(settingsStore);
+  const ctx: HarnessRunContext = {
+    backend: "ollama",
+    model: input.model,
+    workspacePath: input.workspacePath,
+    systemPrompt,
+    history: toChatHistory(input.test.messages),
+    tools,
+    modelSettings,
+    limits: {
+      maxAgentSteps: input.test.maxAgentSteps ?? input.maxAgentSteps,
+      maxToolCallsPerRun: 0,
+      maxToolsPerTurn: 0,
+      parallelExecution: false,
+      maxConcurrentTools: 1,
+      lspToolTimeout: 5000,
+      lspWorkspaceSymbolTimeout: 8000,
+      lspToolsCountTowardLimit: false,
+    },
+    settings: { ...baseSettings, ollamaEndpoint: input.ollamaBaseUrl },
+    toolPolicy: cloneDefaultToolPolicy(),
+    contextWindow: modelSettings.contextWindow,
+    inferenceOptions: { num_ctx: modelSettings.contextWindow },
+    signal: controller.signal,
+    toolExecutor,
+    // Eval suites predate auto-compaction/synthesis — opt out so existing pass/fail expectations
+    // on borderline test cases don't shift as a side effect of this migration.
+    disableAutoCompaction: true,
+    disableSynthesis: true,
+  };
 
   try {
-    while (shouldContinueAgentStep(agentSteps, agentLimits)) {
-      if (Date.now() > runDeadline) {
-        timedOut = true;
-        break;
-      }
-
-      const controller = new AbortController();
-      const turnTimer = setTimeout(() => controller.abort(), input.timeouts.fullResponse);
-
-      let turn;
-      try {
-        turn = await streamOneTurn({
-          backend: "ollama",
-          apiKey: "",
-          baseUrl: input.ollamaBaseUrl,
-          model: input.model,
-          systemPrompt,
-          messages: providerMessages,
-          tools: nativeTools && tools.length > 0 ? tools : undefined,
-          signal: controller.signal,
-          inferenceOptions: { num_ctx: modelSettings.contextWindow },
-          onDelta: () => {
-            if (firstTokenMs == null) firstTokenMs = Date.now() - t0;
-          },
-        });
-      } finally {
-        clearTimeout(turnTimer);
-      }
-
-      if (turn!.usage?.completion_tokens) {
-        tokenCount = (tokenCount ?? 0) + turn!.usage.completion_tokens;
-      }
-
-      let activeToolCalls = turn!.toolCalls;
-      let turnContent = turn!.content;
-
-      let recoveredThisRound = false;
-      if (activeToolCalls.length === 0 && allowed.size > 0) {
-        const recovered = recoverToolCallsFromText(turnContent, allowed);
-        if (recovered.calls.length > 0) {
-          activeToolCalls = recovered.calls;
-          turnContent = recovered.cleanedText;
-          textToolRecoveries += recovered.calls.length;
-          recoveredThisRound = true;
+    for await (const ev of runBuiltinTurn(ctx)) {
+      switch (ev.kind) {
+        case "text-delta":
+          if (firstTokenMs == null) firstTokenMs = Date.now() - t0;
+          break;
+        case "usage":
+          if (ev.completionTokens != null) {
+            tokenCount = (tokenCount ?? 0) + ev.completionTokens;
+          }
+          break;
+        case "tool-call":
+          toolCallStarted.set(ev.id, Date.now());
+          if (ev.recoveredFromText) toolCallRecovered.add(ev.id);
+          break;
+        case "tool-result": {
+          const started = toolCallStarted.get(ev.id) ?? Date.now();
+          allToolCalls.push({
+            toolName: ev.name,
+            args: (ev.input as Record<string, unknown>) ?? {},
+            result: ev.content,
+            durationMs: Date.now() - started,
+            success: ev.success,
+            errorMessage: ev.success ? undefined : ev.content,
+            recoveredFromText: toolCallRecovered.has(ev.id),
+          });
+          break;
         }
+        case "assistant-message":
+          response = ev.thinking ? `${ev.thinking}\n\n${ev.content}` : ev.content;
+          break;
+        case "step":
+          agentSteps = ev.index + 1;
+          break;
+        case "error":
+          error = ev.message;
+          break;
+        case "done":
+          break;
       }
-
-      if (activeToolCalls.length === 0) {
-        response = turnContent;
-        if (turn!.thinking) response = turn!.thinking + "\n\n" + response;
-        break;
-      }
-
-      history = [
-        ...history,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant" as const,
-          content: turnContent,
-          rawToolCalls: activeToolCalls,
-        },
-      ];
-      providerMessages = appendAssistantToolCalls(providerMessages, turnContent, activeToolCalls);
-
-      const roundRecords = await executeToolCalls(
-        activeToolCalls,
-        input.workspacePath,
-        toolCtx,
-        input.timeouts.toolCall
-      );
-      for (const r of roundRecords) {
-        if (recoveredThisRound) r.recoveredFromText = true;
-      }
-      allToolCalls.push(...roundRecords);
-
-      for (const r of roundRecords) {
-        history.push({
-          id: crypto.randomUUID(),
-          role: "tool",
-          content: r.result,
-          toolCallId: `tc-${allToolCalls.length}`,
-          toolName: r.toolName,
-          toolInput: r.args,
-          toolSuccess: r.success,
-        });
-      }
-
-      providerMessages = appendToolResults(
-        providerMessages,
-        roundRecords.map((r, i) => ({
-          id: activeToolCalls[i]?.id ?? `tc-${i}`,
-          content: r.result,
-        }))
-      );
-
-      agentSteps += 1;
     }
+    textToolRecoveries = allToolCalls.filter((r) => r.recoveredFromText).length;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     error = msg;
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 
   const planFileCreated = await planExists(input.workspacePath);

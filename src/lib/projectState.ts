@@ -8,8 +8,21 @@ import {
   readFile,
   readProjectState,
   writeProjectState,
+  writeSessionFiles,
+  readSessionFiles,
+  pruneSessionFiles,
+  backupLegacyProjectState,
   isTauriAvailable,
 } from "./ipc";
+import {
+  PRUNE_MIN_AGE_SECS,
+  SessionWriteTracker,
+  indexSessionIds,
+  joinProjectState,
+  parseProjectIndex,
+  parseSessionFiles,
+  splitProjectState,
+} from "./persistence/sessionStorage";
 import { clearProjectToolsLayer, reloadProjectTools, projectToolPolicyNotices } from "./stores/toolPolicy";
 import { toast } from "svelte-sonner";
 import { systemPrompts } from "./stores/systemPrompts";
@@ -42,6 +55,30 @@ const memoryByWorkspace = new Map<string, PersistedProjectState>();
 
 let activeWorkspace: string | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** When the current burst of changes first scheduled a save (for the max-wait checkpoint). */
+let firstScheduledAt = 0;
+
+const SAVE_DEBOUNCE_MS = 1200;
+/** Long streams keep resetting the debounce; checkpoint at least this often. */
+const SAVE_MAX_WAIT_MS = 10_000;
+
+/** Per-workspace record of which session objects are already on disk. */
+const trackers = new Map<string, SessionWriteTracker>();
+/** Workspaces loaded from the pre-v2 single-file format; backed up before first v2 save. */
+const legacyLoaded = new Set<string>();
+/** Last session-id set we pruned for, so pruning only runs when the set changes. */
+const lastPrunedIds = new Map<string, string>();
+/** Saves run one at a time so an older write can never land after a newer one. */
+let saveChain: Promise<void> = Promise.resolve();
+
+function trackerFor(root: string): SessionWriteTracker {
+  let t = trackers.get(root);
+  if (!t) {
+    t = new SessionWriteTracker();
+    trackers.set(root, t);
+  }
+  return t;
+}
 
 function isPathInWorkspace(filePath: string, workspacePath: string): boolean {
   const root = normalizeFilePath(workspacePath);
@@ -152,8 +189,20 @@ async function loadStateFromDisk(workspacePath: string): Promise<PersistedProjec
     try {
       const raw = await readProjectState(root);
       if (raw) {
-        const parsed = parseProjectState(raw);
-        if (parsed) return sanitizeLoadedState(parsed, root);
+        const index = parseProjectIndex(raw);
+        if (index) {
+          const ids = indexSessionIds(index);
+          const raws = ids.length ? await readSessionFiles(root, ids) : [];
+          const byId = parseSessionFiles(ids, raws);
+          legacyLoaded.delete(root);
+          return sanitizeLoadedState(joinProjectState(index, byId), root);
+        }
+        const legacy = parseProjectState(raw);
+        if (legacy) {
+          legacyLoaded.add(root);
+          trackerFor(root).reset();
+          return sanitizeLoadedState(legacy, root);
+        }
       }
     } catch {
       /* use default */
@@ -163,21 +212,56 @@ async function loadStateFromDisk(workspacePath: string): Promise<PersistedProjec
   return memoryByWorkspace.get(root) ?? defaultProjectState();
 }
 
+/** Record the sessions now in the chat store as already on disk, so the first
+ *  save after opening a v2 project doesn't rewrite every session. */
+function markLoadedSessionsClean(root: string): void {
+  if (legacyLoaded.has(root)) return;
+  const $chat = get(chat);
+  const t = trackerFor(root);
+  t.reset();
+  t.markSaved([...$chat.sessions, ...$chat.history]);
+}
+
 async function saveStateToDisk(
   workspacePath: string,
   state: PersistedProjectState
 ): Promise<void> {
   const root = normalizeFilePath(workspacePath);
-  const json = JSON.stringify(state, null, 2);
-  if (isTauriAvailable()) {
-    try {
-      await writeProjectState(root, json);
-    } catch (e) {
-      console.warn("Failed to save project state:", e);
-    }
+  if (!isTauriAvailable()) {
+    memoryByWorkspace.set(root, state);
     return;
   }
-  memoryByWorkspace.set(root, state);
+
+  const tracker = trackerFor(root);
+  const { index, sessions } = splitProjectState(state);
+  const dirty = tracker.dirty(sessions);
+  try {
+    if (legacyLoaded.has(root)) {
+      await backupLegacyProjectState(root);
+    }
+    if (dirty.length) {
+      await writeSessionFiles(
+        root,
+        dirty.map((s) => ({ id: s.id, content: JSON.stringify(s) }))
+      );
+    }
+    // Index last: if we crash before it lands, the old index still points at
+    // session files that exist.
+    await writeProjectState(root, JSON.stringify(index, null, 2));
+    tracker.markSaved(dirty);
+    legacyLoaded.delete(root);
+  } catch (e) {
+    console.warn("Failed to save project state:", e);
+    return;
+  }
+
+  const ids = sessions.map((s) => s.id);
+  tracker.retain(ids);
+  const idKey = [...ids].sort().join(",");
+  if (lastPrunedIds.get(root) !== idKey) {
+    lastPrunedIds.set(root, idKey);
+    void pruneSessionFiles(root, ids, PRUNE_MIN_AGE_SECS).catch(() => {});
+  }
 }
 
 export async function persistCurrentProjectState(
@@ -185,18 +269,24 @@ export async function persistCurrentProjectState(
 ): Promise<void> {
   const ws = workspacePath ?? get(files).workspacePath;
   if (!ws?.trim()) return;
-  const snapshot = buildProjectStateSnapshot(ws);
-  await saveStateToDisk(ws, snapshot);
+  // Build the snapshot when the save actually runs (not when it was requested)
+  // so queued saves collapse onto the latest state.
+  const run = saveChain.then(() => saveStateToDisk(ws, buildProjectStateSnapshot(ws)));
+  saveChain = run.catch(() => {});
+  await run;
 }
 
 function schedulePersist(workspacePath: string) {
+  const now = Date.now();
   if (saveTimer) clearTimeout(saveTimer);
+  else firstScheduledAt = now;
+  const untilMax = Math.max(0, firstScheduledAt + SAVE_MAX_WAIT_MS - now);
   saveTimer = setTimeout(() => {
     saveTimer = null;
     if (activeWorkspace === workspacePath) {
       void persistCurrentProjectState(workspacePath);
     }
-  }, 1200);
+  }, Math.min(SAVE_DEBOUNCE_MS, untilMax));
 }
 
 /** Debounced save when chat or workbench changes for the open project. */
@@ -259,6 +349,8 @@ export async function switchProjectWorkspace(path: string): Promise<void> {
 
   if (activeWorkspace) {
     await persistCurrentProjectState(activeWorkspace);
+    // Don't keep the old project's chat objects alive via the write tracker.
+    trackers.delete(activeWorkspace);
   }
   // Always clear the previous UI (tabs + open buffers) before loading the new
   // project — including the first real open coming from the welcome preview,
@@ -271,6 +363,7 @@ export async function switchProjectWorkspace(path: string): Promise<void> {
 
   const state = await loadStateFromDisk(normalized);
   await applyLoadedState(state, normalized);
+  markLoadedSessionsClean(normalized);
 
   activeWorkspace = normalized;
 
@@ -295,6 +388,10 @@ export async function switchProjectWorkspace(path: string): Promise<void> {
 export function resetProjectStateTrackingForTests(): void {
   activeWorkspace = null;
   memoryByWorkspace.clear();
+  trackers.clear();
+  legacyLoaded.clear();
+  lastPrunedIds.clear();
+  saveChain = Promise.resolve();
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;

@@ -38,7 +38,10 @@ When analyzing code:
   agent: {
     label: "Agent",
     description: "Full tool access for implementation",
-    tools: ALL_TOOL_NAMES,
+    // send_message is excluded here deliberately: it's gated to roster agents with a
+    // worker/orchestrator role (src/lib/stores/agents.ts, src/lib/agent/agentLoop.ts), not part
+    // of today's single-assistant tool surface.
+    tools: ALL_TOOL_NAMES.filter((name) => name !== "send_message"),
     basePrompt: `You are a coding agent that helps implement features and fix bugs. You have full access to read, write, and execute commands.
 
 Workspace discipline:

@@ -14,6 +14,7 @@
     "tauri": "node scripts/tauri-dev.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "perf:micro": "tsx tests/perf/micro.ts",
     "test:ollama": "RUN_OLLAMA_TESTS=1 vitest run tests/integration/ollama.test.ts",
     "test:ollama-tools": "RUN_OLLAMA_TESTS=1 vitest run tests/integration/ollamaToolCalling.test.ts",
     "test:llamacpp": "RUN_LLAMACPP_TESTS=1 vitest run tests/integration/llamacpp.test.ts",

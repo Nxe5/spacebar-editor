@@ -64,7 +64,7 @@
     pickContextOption,
     contextOptionsUpTo,
   } from "$lib/ollamaClient";
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import { portal } from "$lib/actions/floatingPanel";
   import { isTauriAvailable } from "$lib/ipc";
   import { workspaceReadOnly } from "$lib/workspace";
@@ -74,6 +74,9 @@
     appendToolResults,
   } from "$lib/agent/conversation";
   import { streamOneTurn, resolveStreamCredentials } from "$lib/agent/streamTurn";
+  import { getActiveHarness } from "$lib/harness/registry";
+  import { createBuiltinToolExecutor } from "$lib/harness/builtin/toolExecutor";
+  import type { HarnessRunContext } from "$lib/harness/types";
   import { inferenceOptionsForSettings } from "$lib/inferenceOptions";
   import { assembleSystemPrompt } from "$lib/agent/systemPrompt/assemble";
   import { resolveActiveModelSettings, usesNativeToolCalls } from "$lib/modelSettings";
@@ -92,13 +95,20 @@ import {
   import { syncUiAfterFilesystemTool, openWorkspaceFile, openWorkspaceFileWithDiff } from "$lib/filesystemSync";
   import { openableFilePaths } from "$lib/agent/toolDisplay";
   import {
+    applyLiveTurnOverlay,
     createLiveTurn,
     groupAgentTurns,
-    groupAgentTurnsForDisplay,
     parseToolInput,
     upsertLiveTool,
     type AgentTurnBlock,
   } from "$lib/agent/activity";
+  import { createTurnGrouper } from "$lib/chat/turnGrouper";
+  import {
+    anchoredScrollTop,
+    expandStart,
+    initialStart,
+    nextStart,
+  } from "$lib/chat/chatWindow";
   import AgentActivityFeed from "$lib/components/AgentActivityFeed.svelte";
   import {
     applyFilesystemRewind,
@@ -1716,274 +1726,6 @@ import {
     }
   }
 
-  async function runOneTool(
-    tc: StoredToolCall,
-    args: Record<string, unknown>,
-    workspacePath: string,
-    webFetchAllowedHosts: string[],
-    readFileMaxLines: number | undefined,
-    nestedScaffoldNotified?: Set<string>
-  ): Promise<ToolExecResult> {
-    patchLiveTurn((t) =>
-      upsertLiveTool(t, { id: tc.id, name: tc.name, input: args, status: "running" })
-    );
-    const st = get(settings);
-    const fileDiffBefore = await captureFileDiffBefore(tc.name, args, workspacePath);
-    const result = await executeTool(tc.name, args, workspacePath, {
-      webFetchAllowedHosts,
-      readFileMaxLines,
-      onNetworkRetryExhausted: (msg) => toast.error(msg, { duration: 5000 }),
-      readOnly: get(workspaceReadOnly),
-      webAccessEnabled,
-      lspToolTimeout: st.agentLimits.lspToolTimeout,
-      lspWorkspaceSymbolTimeout: st.agentLimits.lspWorkspaceSymbolTimeout,
-      onSwitchMode: (mode) => currentMode.setMode(mode),
-    });
-    await syncUiAfterFilesystemTool(workspacePath, tc.name, args, result.success);
-    const toolResult: ToolExecResult = {
-      id: tc.id,
-      name: tc.name,
-      content: result.success ? result.output : `Error: ${result.output}`,
-      input: args,
-      success: result.success,
-      paths: openableFilePaths(tc.name, args, workspacePath, result.success),
-      fileDiffBefore,
-    };
-    patchLiveTurn((t) =>
-      upsertLiveTool(t, {
-        id: toolResult.id,
-        name: toolResult.name,
-        input: toolResult.input,
-        status: toolResult.success ? "done" : "error",
-        content: toolResult.content,
-        success: toolResult.success,
-        paths: toolResult.paths,
-        fileDiffBefore: toolResult.fileDiffBefore,
-      })
-    );
-    if (nestedScaffoldNotified) {
-      await maybeNotifyNestedScaffold(
-        workspacePath,
-        tc.name,
-        args,
-        toolResult.success,
-        nestedScaffoldNotified
-      );
-    }
-    return toolResult;
-  }
-
-  async function flushParallelBatch(
-    batch: Array<{ tc: StoredToolCall; args: Record<string, unknown> }>,
-    workspacePath: string,
-    webFetchAllowedHosts: string[],
-    readFileMaxLines: number | undefined,
-    maxConcurrent: number,
-    runCounter: { executed: number },
-    limits: AgentLimits,
-    nestedScaffoldNotified?: Set<string>
-  ): Promise<ToolExecResult[]> {
-    if (batch.length === 0) return [];
-    const out: ToolExecResult[] = [];
-    for (let i = 0; i < batch.length; i += maxConcurrent) {
-      const chunk = batch.slice(i, i + maxConcurrent);
-      const chunkResults = await Promise.all(
-        chunk.map(({ tc, args }) =>
-          runOneTool(
-            tc,
-            args,
-            workspacePath,
-            webFetchAllowedHosts,
-            readFileMaxLines,
-            nestedScaffoldNotified
-          )
-        )
-      );
-      for (const r of chunkResults) {
-        if (toolCountsTowardRunCap(r.name, limits)) runCounter.executed++;
-        out.push(r);
-      }
-    }
-    chat.setToolCall(null);
-    return out;
-  }
-
-  async function executeToolCallsWithApproval(
-    toolCalls: StoredToolCall[],
-    policy: ToolPolicyState,
-    workspacePath: string,
-    webFetchAllowedHosts: string[],
-    limits: AgentLimits,
-    runCounter: { executed: number },
-    options?: {
-      readFileMaxLines?: number;
-      parallelToolCalls?: boolean;
-      stallTracker?: StallTracker;
-      nestedScaffoldNotified?: Set<string>;
-    }
-  ): Promise<{
-    results: ToolExecResult[];
-    hitRunCap: boolean;
-    stallAbort?: boolean;
-  }> {
-    const results: ToolExecResult[] = [];
-    let hitRunCap = false;
-    const canParallel = limits.parallelExecution && limits.maxConcurrentTools > 1;
-    let parallelBatch: Array<{ tc: StoredToolCall; args: Record<string, unknown> }> = [];
-
-    async function flushBatch() {
-      if (parallelBatch.length === 0) return;
-      const batchResults = await flushParallelBatch(
-        parallelBatch,
-        workspacePath,
-        webFetchAllowedHosts,
-        options?.readFileMaxLines,
-        limits.maxConcurrentTools,
-        runCounter,
-        limits,
-        options?.nestedScaffoldNotified
-      );
-      for (const r of batchResults) {
-        results.push(r);
-        options?.stallTracker?.resetOnProgress(r.name, r.input);
-      }
-      parallelBatch = [];
-    }
-
-    const perTurnCap = perTurnToolCap(limits, toolCalls.length);
-    const toRun = toolCalls.slice(0, perTurnCap);
-    const skippedPerTurn = toolCalls.slice(perTurnCap);
-
-    for (const tc of skippedPerTurn) {
-      results.push({
-        id: tc.id,
-        name: tc.name,
-        content: `Error: Not executed — per-turn tool limit (${limits.maxToolsPerTurn}) reached.`,
-        input: {},
-        success: false,
-        paths: [],
-      });
-    }
-
-    for (const tc of toRun) {
-      let args: Record<string, unknown>;
-      try {
-        args = JSON.parse(tc.arguments);
-      } catch {
-        args = {};
-      }
-
-      if (
-        isToolRunCapReached(runCounter.executed, limits) &&
-        toolCountsTowardRunCap(tc.name, limits)
-      ) {
-        await flushBatch();
-        hitRunCap = true;
-        results.push({
-          id: tc.id,
-          name: tc.name,
-          content: `Error: Not executed — maximum tool calls per run (${limits.maxToolCallsPerRun}) reached.`,
-          input: args,
-          success: false,
-          paths: [],
-        });
-        continue;
-      }
-
-      if (toolIsDenied(policy, tc.name, args)) {
-        results.push({
-          id: tc.id,
-          name: tc.name,
-          content: `Error: Tool "${tc.name}" is blocked by policy (deny).`,
-          input: args,
-          success: false,
-          paths: [],
-        });
-        continue;
-      }
-
-      if (toolNeedsUserApproval(policy, tc.name, args)) {
-        await flushBatch();
-        toolApprovalChoice = "allow";
-        toolApprovalMenuOpen = false;
-        pendingToolApproval = { id: tc.id, tool: tc.name, input: args };
-        const approved = await waitForToolApproval();
-        pendingToolApproval = null;
-
-        if (!approved) {
-          results.push({
-            id: tc.id,
-            name: tc.name,
-            content: `Error: Tool call "${tc.name}" was denied by user.`,
-            input: args,
-            success: false,
-            paths: [],
-          });
-          continue;
-        }
-      }
-
-      const stall = options?.stallTracker?.record(tc.name, args);
-      if (stall === "abort") {
-        await flushBatch();
-        const responded = new Set(results.map((r) => r.id));
-        for (const tc of toRun) {
-          if (!responded.has(tc.id)) {
-            results.push({
-              id: tc.id,
-              name: tc.name,
-              content: "Error: Agent stopped — repeated the same tool call without progress.",
-              input: {},
-              success: false,
-              paths: [],
-            });
-          }
-        }
-        return { results, hitRunCap: false, stallAbort: true };
-      }
-      if (stall === "nudge") {
-        results.push({
-          id: tc.id,
-          name: tc.name,
-          content: stallNudgeMessage(tc.name),
-          input: args,
-          success: true,
-          paths: [],
-        });
-        continue;
-      }
-
-      if (canParallel && isReadOnlyTool(tc.name)) {
-        parallelBatch.push({ tc, args });
-      } else {
-        await flushBatch();
-        chat.setToolCall({ id: tc.id, tool: tc.name, input: args, status: "running" });
-        const toolResult = await runOneTool(
-          tc,
-          args,
-          workspacePath,
-          webFetchAllowedHosts,
-          options?.readFileMaxLines,
-          options?.nestedScaffoldNotified
-        );
-        chat.setToolCall(null);
-        if (toolCountsTowardRunCap(tc.name, limits)) runCounter.executed++;
-        results.push(toolResult);
-        options?.stallTracker?.resetOnProgress(tc.name, args);
-      }
-
-      if (
-        isToolRunCapReached(runCounter.executed, limits) &&
-        toolCountsTowardRunCap(tc.name, limits)
-      ) {
-        hitRunCap = true;
-      }
-    }
-
-    await flushBatch();
-    return { results, hitRunCap };
-  }
-
   function agentContextWindow(st: SettingsState): number {
     return resolveModelContextWindow({
       chatBackend: st.chatBackend,
@@ -2005,7 +1747,6 @@ import {
     const policyState = get(effectiveToolPolicy);
     let tools = toolsForActiveSession(policyState, modeConfig.tools);
     const modelSettings = resolveActiveModelSettings(st);
-    const nativeTools = usesNativeToolCalls(modelSettings);
     let systemPromptText = buildSystemPrompt(tools.length > 0);
     const workspacePath = get(files).workspacePath;
     if (!workspacePath?.trim()) {
@@ -2017,369 +1758,195 @@ import {
       chat.setStreaming(false);
       return;
     }
-    let history = get(activeSession)?.messages ?? [];
+    const sessionId = get(activeSession)?.id;
+    if (!sessionId) {
+      chat.setStreaming(false);
+      return;
+    }
+    const history = get(activeSession)?.messages ?? [];
 
-    let providerMessages = buildProviderMessages(systemPromptText, history);
     abortController = new AbortController();
     stepLimitNotice = null;
     const agentLimits = stepOverride != null && stepOverride > 0
       ? { ...st.agentLimits, maxAgentSteps: stepOverride }
       : st.agentLimits;
-    const toolRunCounter = { executed: 0 };
-    const executedToolOutcomes: Array<{ name: string; success: boolean }> = [];
-    let deliveredSummary = false;
-    let hitRunCap = false;
-    let hitStepLimit = false;
-    let hitContextLimit = false;
     const contextWindow = agentContextWindow(st);
     const readFileMaxLines = resolveReadFileMaxLines(st.readFileCap, contextWindow);
-    const stallTracker = new StallTracker();
     const nestedScaffoldNotified = new Set<string>();
-    const streamApiKeys = await cloudApiKeysForStream();
-    let parseAttempts = 0;
-    let step = 0;
     liveTurn = createLiveTurn();
+    chat.setStreaming(true, sessionId);
 
-    const autoCompacted = await maybeAutoCompactBeforeTurn({
-      settings: st,
-      messages: history,
-      providerMessages,
-      contextWindow,
-      signal: abortController.signal,
+    const toolExecutor = createBuiltinToolExecutor({
+      webFetchAllowedHosts: st.webFetchAllowedHosts,
+      readFileMaxLines,
+      readOnly: get(workspaceReadOnly),
+      webAccessEnabled,
+      lspToolTimeout: st.agentLimits.lspToolTimeout,
+      lspWorkspaceSymbolTimeout: st.agentLimits.lspWorkspaceSymbolTimeout,
+      onNetworkRetryExhausted: (msg) => toast.error(msg, { duration: 5000 }),
+      onSwitchMode: (m) => currentMode.setMode(m),
     });
-    if (autoCompacted) {
-      chat.applyCompaction(autoCompacted);
-      history = autoCompacted;
-      providerMessages = buildProviderMessages(systemPromptText, history);
-      await persistCurrentProjectState();
-      showCompactionNotice(COMPACTION_SUCCESS_NOTICE);
-    }
+
+    const ctx: HarnessRunContext = {
+      backend: st.chatBackend,
+      model: st.selectedModel,
+      workspacePath,
+      systemPrompt: systemPromptText,
+      history,
+      tools,
+      modelSettings,
+      limits: agentLimits,
+      settings: st,
+      toolPolicy: policyState,
+      resolvePolicy: () => get(effectiveToolPolicy),
+      contextWindow,
+      inferenceOptions: inferenceOptionsForSettings(st),
+      signal: abortController.signal,
+      toolExecutor,
+      resolveApproval: async (req) => {
+        toolApprovalChoice = "allow";
+        toolApprovalMenuOpen = false;
+        pendingToolApproval = { id: req.id, tool: req.tool, input: req.input };
+        const approved = await waitForToolApproval();
+        pendingToolApproval = null;
+        return approved;
+      },
+      onToolsChanged: () => {
+        const nextMode = get(currentMode);
+        const nextModeConfig = MODE_CONFIG[nextMode];
+        const nextTools = toolsForActiveSession(get(effectiveToolPolicy), nextModeConfig.tools);
+        const nextPrompt = buildSystemPrompt(nextTools.length > 0);
+        tools = nextTools;
+        systemPromptText = nextPrompt;
+        return { tools: nextTools, systemPrompt: nextPrompt };
+      },
+    };
 
     try {
-      while (shouldContinueAgentStep(step, agentLimits)) {
-        if (isAgentContextBudgetExceeded(providerMessages, contextWindow)) {
-          hitContextLimit = true;
-          break;
-        }
-
-        flushStreamRenders(true);
-        streamingContent = "";
-        const agentToolsEnabled = tools.length > 0;
-        if (agentToolsEnabled && liveTurn) {
-          patchLiveTurn((t) => ({ ...t, planText: "" }));
-        }
-
-        const creds = resolveStreamCredentials({
-          backend: st.chatBackend,
-          apiKeys: streamApiKeys,
-          ollamaEndpoint: st.ollamaEndpoint,
-          ollamaApiKey: st.ollamaApiKey,
-          llamacppEndpoint: st.llamacppEndpoint,
-          llamacppApiKey: st.llamacppApiKey,
-        });
-        const turn = await streamOneTurn({
-          backend: st.chatBackend,
-          apiKey: creds.apiKey,
-          baseUrl: creds.baseUrl,
-          model: st.selectedModel,
-          systemPrompt: systemPromptText,
-          messages: providerMessages,
-          tools: nativeTools && tools.length > 0 ? tools : undefined,
-          extendedThinking: st.anthropicExtendedThinking,
-          signal: abortController.signal,
-          inferenceOptions: inferenceOptionsForSettings(st),
-          onDelta: (content) => {
+      const adapter = getActiveHarness();
+      for await (const ev of adapter.runTurn(ctx)) {
+        switch (ev.kind) {
+          case "text-delta":
             markFirstStreamToken();
             queueStreamRender("text", () => {
-              streamingContent = content;
-              if (!agentToolsEnabled) {
-                patchLiveTurn((t) => ({ ...t, response: content }));
+              streamingContent = ev.content;
+              if (tools.length === 0) {
+                patchLiveTurn((t) => ({ ...t, response: ev.content }));
               }
             });
-          },
-          onThinking: (thinking) => {
+            break;
+          case "thinking-delta":
             queueStreamRender("thinking", () => {
-              patchLiveTurn((t) => ({ ...t, thinking }));
+              patchLiveTurn((t) => ({ ...t, thinking: ev.thinking }));
             });
-          },
-          onToolCall: (tc) => {
+            break;
+          case "tool-call": {
             flushStreamRenders();
+            const callInput = parseToolInput(ev.arguments);
             patchLiveTurn((t) => {
               const next = { ...t, response: "" };
               return upsertLiveTool(next, {
-                id: tc.id,
-                name: tc.name,
-                input: parseToolInput(tc.arguments),
+                id: ev.id,
+                name: ev.name,
+                input: callInput,
                 status: "pending",
               });
             });
-          },
-        });
-        flushStreamRenders();
-
-        if (turn.usage) {
-          usageRecordedForStream = true;
-          const profile = chatFooterProfile(st.chatBackend);
-          if (profile.showStreamMetrics) {
-            recordLastReplyMetrics(turn.usage.completion_tokens);
+            chat.setToolCall({ id: ev.id, tool: ev.name, input: callInput, status: "running" }, sessionId);
+            break;
           }
-          if (profile.showMonthlyUsage) {
-            providerUsage.record(
-              profile.usageProviderId,
-              turn.usage.prompt_tokens,
-              turn.usage.completion_tokens
+          case "tool-result": {
+            flushStreamRenders();
+            const input = (ev.input ?? {}) as Record<string, unknown>;
+            patchLiveTurn((t) =>
+              upsertLiveTool(t, {
+                id: ev.id,
+                name: ev.name,
+                input,
+                status: ev.success ? "done" : "error",
+                content: ev.content,
+                success: ev.success,
+                paths: ev.paths,
+              })
             );
+            chat.setToolCall(null, sessionId);
+            chat.addMessage(
+              {
+                role: "tool",
+                content: ev.content,
+                toolCallId: ev.id,
+                toolName: ev.name,
+                toolInput: input,
+                toolSuccess: ev.success,
+                toolPaths: ev.paths,
+              },
+              sessionId
+            );
+            await syncUiAfterFilesystemTool(workspacePath, ev.name, input, ev.success);
+            await maybeNotifyNestedScaffold(workspacePath, ev.name, input, ev.success, nestedScaffoldNotified);
+            break;
           }
-        }
-
-        const allowedToolNames = new Set(tools.map((t) => t.function.name));
-        let activeToolCalls = turn.toolCalls;
-        let turnContent = turn.content;
-
-        if (activeToolCalls.length === 0 && allowedToolNames.size > 0) {
-          const recovered = recoverToolCallsFromText(turn.content, allowedToolNames);
-          if (recovered.calls.length > 0) {
-            activeToolCalls = recovered.calls;
-            turnContent = recovered.cleanedText;
-            patchLiveTurn((t) => ({ ...t, response: "" }));
-            for (const tc of activeToolCalls) {
-              patchLiveTurn((t) =>
-                upsertLiveTool(t, {
-                  id: tc.id,
-                  name: tc.name,
-                  input: parseToolInput(tc.arguments),
-                  status: "pending",
-                })
-              );
-            }
-          } else {
-            const malformed = findMalformedToolCallFragments(turn.content);
-            if (malformed.length > 0) {
-              parseAttempts += 1;
-              const parseNote = malformed
-                .map((raw) => formatToolParseError(raw))
-                .join("\n\n");
-              chat.addMessage({
-                role: "user",
-                content: `Tool call parse error — use the API tool_call mechanism, not JSON in text:\n\n${parseNote}`,
-              });
-              providerMessages = [
-                ...providerMessages,
-                {
-                  role: "user",
-                  content: `Tool call parse error — use the API tool_call mechanism, not JSON in text:\n\n${parseNote}`,
-                },
-              ];
-              if (parseAttempts >= 3) {
-                showCompactionNotice(
-                  "Agent stalled: the model is not producing valid tool calls. Try a different model or simplify the request."
-                );
-                break;
+          case "assistant-message": {
+            if (ev.rawToolCalls && ev.rawToolCalls.length > 0) {
+              if (ev.content.trim()) {
+                patchLiveTurn((t) => ({ ...t, planText: ev.content.trim(), response: "" }));
               }
-              step += 1;
-              continue;
+              chat.addMessage(
+                {
+                  role: "assistant",
+                  content: ev.content,
+                  thinking: ev.thinking,
+                  activityLabel: liveTurn?.statusLabel,
+                  rawToolCalls: ev.rawToolCalls,
+                },
+                sessionId
+              );
+            } else {
+              patchLiveTurn((t) => ({ ...t, response: ev.content }));
+              chat.addMessage(
+                { role: "assistant", content: ev.content, thinking: ev.thinking, activityLabel: liveTurn?.statusLabel },
+                sessionId
+              );
+              deferFinalizeReplyMetrics(ev.content);
             }
+            break;
           }
-        }
-
-        if (activeToolCalls.length === 0) {
-          const text = turn.content.trim();
-          if (text) {
-            let body = turn.content;
-            if (
-              textLooksLikeFakeToolUse(text) &&
-              toolRunCounter.executed === 0 &&
-              allowedToolNames.size > 0
-            ) {
-              body = `${turn.content.trim()}
-
----
-⚠️ No tools actually ran. The model described tools in text instead of calling them. Ensure **Agent** mode is selected and your model supports tool calling (Ollama: try llama3.1+, qwen2.5, or mistral). Then ask again.`;
+          case "usage": {
+            usageRecordedForStream = true;
+            const profile = chatFooterProfile(st.chatBackend);
+            if (profile.showStreamMetrics && ev.completionTokens != null) {
+              recordLastReplyMetrics(ev.completionTokens);
             }
-            chat.addMessage({
-              role: "assistant",
-              content: body,
-              thinking: turn.thinking || undefined,
-              activityLabel: liveTurn?.statusLabel,
-            });
-            patchLiveTurn((t) => ({ ...t, response: body }));
-            deferFinalizeReplyMetrics(turn.content);
-            deliveredSummary = modelDeliveredSubstantiveReply(body);
+            if (profile.showMonthlyUsage && ev.promptTokens != null && ev.completionTokens != null) {
+              providerUsage.record(profile.usageProviderId, ev.promptTokens, ev.completionTokens);
+            }
+            break;
           }
-          break;
+          case "notice":
+            if (ev.compactedMessages) {
+              chat.applyCompaction(ev.compactedMessages);
+              await persistCurrentProjectState();
+            }
+            if (ev.asUserMessage) {
+              chat.addMessage({ role: "user", content: ev.message }, sessionId);
+            } else {
+              showCompactionNotice(ev.message);
+            }
+            break;
+          case "error":
+            chat.addMessage({ role: "assistant", content: `Error: ${ev.message}` }, sessionId);
+            break;
+          case "done":
+            if (ev.stopReason === "step-limit") {
+              stepLimitNotice = { limit: agentLimits.maxAgentSteps };
+            }
+            break;
         }
-
-        if (activeToolCalls.length > 0 && turnContent.trim()) {
-          patchLiveTurn((t) => ({ ...t, planText: turnContent.trim(), response: "" }));
-        }
-
-        chat.addMessage({
-          role: "assistant",
-          content: turnContent,
-          thinking: turn.thinking || undefined,
-          activityLabel: liveTurn?.statusLabel,
-          rawToolCalls: activeToolCalls,
-        });
-
-        providerMessages = appendAssistantToolCalls(
-          providerMessages,
-          turnContent,
-          activeToolCalls,
-          turn.thinking
-        );
-
-        // Re-read the policy each round so "Allow always" clicked mid-run
-        // takes effect immediately instead of after the next agent run.
-        const toolRound = await executeToolCallsWithApproval(
-          activeToolCalls,
-          get(effectiveToolPolicy),
-          workspacePath,
-          st.webFetchAllowedHosts,
-          agentLimits,
-          toolRunCounter,
-          {
-            readFileMaxLines,
-            parallelToolCalls: modelSettings.parallelToolCalls,
-            stallTracker,
-            nestedScaffoldNotified,
-          }
-        );
-        hitRunCap = toolRound.hitRunCap;
-
-        for (const r of toolRound.results) {
-          executedToolOutcomes.push({ name: r.name, success: r.success });
-          chat.addMessage({
-            role: "tool",
-            content: r.content,
-            toolCallId: r.id,
-            toolName: r.name,
-            toolInput: r.input,
-            toolSuccess: r.success,
-            toolPaths: r.paths,
-            fileDiffBefore: r.fileDiffBefore,
-          });
-        }
-
-        providerMessages = appendToolResults(
-          providerMessages,
-          toolRound.results,
-          activeToolCalls
-        );
-
-        if (toolRound.stallAbort) {
-          showCompactionNotice(
-            "Agent stopped: repeated the same tool call without progress."
-          );
-          break;
-        }
-
-        const modeSwitched = toolRound.results.some(
-          (r) => r.name === "switch_mode" && r.success
-        );
-        if (modeSwitched) {
-          const nextMode = get(currentMode);
-          const nextModeConfig = MODE_CONFIG[nextMode];
-          tools = toolsForActiveSession(get(effectiveToolPolicy), nextModeConfig.tools);
-          systemPromptText = buildSystemPrompt(tools.length > 0);
-          providerMessages = [
-            { role: "system", content: systemPromptText },
-            ...providerMessages.slice(1),
-          ];
-        }
-
-        if (hitRunCap) break;
-
-        step++;
-        if (!shouldContinueAgentStep(step, agentLimits)) {
-          hitStepLimit = true;
-        }
-      }
-
-      if (
-        shouldRunSynthesis(deliveredSummary, toolRunCounter.executed) &&
-        !abortController.signal.aborted &&
-        !hitContextLimit &&
-        !isAgentContextBudgetExceeded(providerMessages, contextWindow)
-      ) {
-        flushStreamRenders(true);
-        streamingContent = "";
-        const synthCreds = resolveStreamCredentials({
-          backend: st.chatBackend,
-          apiKeys: streamApiKeys,
-          ollamaEndpoint: st.ollamaEndpoint,
-          ollamaApiKey: st.ollamaApiKey,
-          llamacppEndpoint: st.llamacppEndpoint,
-          llamacppApiKey: st.llamacppApiKey,
-        });
-        const synthTurn = await streamOneTurn({
-          backend: st.chatBackend,
-          apiKey: synthCreds.apiKey,
-          baseUrl: synthCreds.baseUrl,
-          model: st.selectedModel,
-          systemPrompt: systemPromptText,
-          messages: [...providerMessages, { role: "user", content: SYNTHESIS_NUDGE }],
-          extendedThinking: st.anthropicExtendedThinking,
-          signal: abortController.signal,
-          inferenceOptions: inferenceOptionsForSettings(st),
-          onDelta: (content) => {
-            markFirstStreamToken();
-            queueStreamRender("text", () => {
-              streamingContent = content;
-              patchLiveTurn((t) => ({ ...t, response: content }));
-            });
-          },
-          onThinking: (thinking) => {
-            queueStreamRender("thinking", () => {
-              patchLiveTurn((t) => ({ ...t, thinking }));
-            });
-          },
-        });
-        flushStreamRenders();
-
-        if (synthTurn.usage) {
-          usageRecordedForStream = true;
-          const profile = chatFooterProfile(st.chatBackend);
-          if (profile.showStreamMetrics) {
-            recordLastReplyMetrics(synthTurn.usage.completion_tokens);
-          }
-          if (profile.showMonthlyUsage) {
-            providerUsage.record(
-              profile.usageProviderId,
-              synthTurn.usage.prompt_tokens,
-              synthTurn.usage.completion_tokens
-            );
-          }
-        }
-
-        const summary = synthTurn.content.trim();
-        chat.addMessage({
-          role: "assistant",
-          content:
-            summary ||
-            "I ran the tools above but couldn't produce a summary. Check the tool output for details.",
-        });
-        deferFinalizeReplyMetrics(summary);
-        deliveredSummary = Boolean(summary);
-      }
-
-      if (!deliveredSummary && hitContextLimit) {
-        const used = estimateProviderMessagesTokens(providerMessages);
-        chat.addMessage({
-          role: "assistant",
-          content: contextBudgetStopMessage(contextWindow, used),
-        });
-      } else if (!deliveredSummary && hitRunCap) {
-        chat.addMessage({
-          role: "assistant",
-          content: `Stopped: maximum tool calls (${agentLimits.maxToolCallsPerRun}) reached for this turn.`,
-        });
-      } else if (!deliveredSummary && hitStepLimit) {
-        stepLimitNotice = { limit: agentLimits.maxAgentSteps };
       }
     } catch (e) {
       const err = e as Error;
       if (err.name !== "AbortError") {
-        chat.addMessage({ role: "assistant", content: `Error: ${err.message}` });
+        chat.addMessage({ role: "assistant", content: `Error: ${err.message}` }, sessionId);
       }
     } finally {
       flushStreamRenders(true);
@@ -2398,11 +1965,11 @@ import {
       if (abortController?.signal.aborted) {
         const cur = get(chat).currentToolCall;
         if (cur?.status === "running") {
-          chat.setToolCall({ ...cur, status: "pending" });
+          chat.setToolCall({ ...cur, status: "pending" }, sessionId);
         }
-        chat.setToolCall(null);
+        chat.setToolCall(null, sessionId);
       }
-      chat.setStreaming(false);
+      chat.setStreaming(false, sessionId);
       abortController = null;
     }
   }
@@ -2699,6 +2266,50 @@ import {
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
   }
 
+  // Grouped turns keep object identity between updates (only the tail is rebuilt),
+  // so streaming doesn't hand every historical turn a fresh prop on each flush.
+  const turnGrouper = createTurnGrouper();
+  let displayBlocks = $derived(
+    applyLiveTurnOverlay(
+      turnGrouper.group($activeSession?.messages ?? []),
+      $chat.isStreaming,
+      Boolean(liveTurn)
+    )
+  );
+
+  // Only the most recent blocks are mounted; older ones sit behind "Show earlier".
+  let windowSession: string | null = null;
+  let windowStart = 0;
+  let windowExpanded = false;
+  let windowExpandTick = $state(0);
+  let showFrom = $derived.by(() => {
+    void windowExpandTick;
+    const total = displayBlocks.length;
+    const sid = $activeSession?.id ?? null;
+    if (sid !== windowSession) {
+      windowSession = sid;
+      windowExpanded = false;
+      windowStart = initialStart(total);
+    } else {
+      // Never trim under someone who asked to see older messages.
+      windowStart = nextStart(total, windowStart, autoScrollPinned && !windowExpanded);
+    }
+    return windowStart;
+  });
+
+  async function showEarlierMessages() {
+    const el = messagesContainer;
+    if (!el) return;
+    const prevTop = el.scrollTop;
+    const prevHeight = el.scrollHeight;
+    windowExpanded = true;
+    windowStart = expandStart(windowStart);
+    windowExpandTick++;
+    await tick();
+    // WKWebView has no CSS scroll anchoring; keep the same content in view.
+    el.scrollTop = anchoredScrollTop(prevTop, prevHeight, el.scrollHeight);
+  }
+
   $effect(() => {
     if (
       messagesContainer &&
@@ -2817,7 +2428,16 @@ import {
         {/if}
       </div>
     {:else}
-      {#each groupAgentTurnsForDisplay($activeSession?.messages ?? [], $chat.isStreaming, Boolean(liveTurn)) as block (block.kind === "user" ? block.message.id : block.id)}
+      {#if showFrom > 0}
+        <button
+          type="button"
+          class="show-earlier-btn"
+          onclick={() => void showEarlierMessages()}
+        >
+          Show earlier messages ({showFrom} hidden)
+        </button>
+      {/if}
+      {#each displayBlocks.slice(showFrom) as block (block.kind === "user" ? block.message.id : block.id)}
         {#if block.kind === "user" && block.message.compactionBoundary}
           {@const archived = $activeSession?.preCompactionMessages ?? []}
           {@const archivedCount = archived.filter(m => m.role === "user" && !m.compactionBoundary).length}
@@ -3726,6 +3346,24 @@ import {
   .compaction-divider-sep {
     font-size: 11px;
     color: var(--muted-foreground, #808080);
+  }
+
+  .show-earlier-btn {
+    display: block;
+    margin: 4px auto 10px;
+    padding: 4px 10px;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+    border-radius: 999px;
+    background: none;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground, #808080);
+    cursor: pointer;
+  }
+
+  .show-earlier-btn:hover {
+    color: var(--foreground);
+    border-color: var(--muted-foreground, #808080);
   }
 
   .compaction-archive-btn {

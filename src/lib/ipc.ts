@@ -1,6 +1,8 @@
 import type { FileEntry } from "./stores/files";
 import type { GitLogEntry, GitPathStatus } from "./gitTypes";
 import { toWorkspaceRelativePath } from "./tools/pathUtils";
+import { isPerfEnabled, perf } from "./perf/perf";
+import { normalizeFsPayload, type FsChangedPayload } from "./fsChange";
 
 function detectTauri(): boolean {
   if (typeof window === "undefined") return false;
@@ -26,7 +28,9 @@ function ensureTauriApi(): Promise<void> {
       import("@tauri-apps/api/core"),
       import("@tauri-apps/api/event"),
     ]).then(([core, eventMod]) => {
-      invoke = core.invoke;
+      invoke = isPerfEnabled()
+        ? (perf.wrapInvoke(core.invoke as never) as typeof core.invoke)
+        : core.invoke;
       listen = eventMod.listen;
     });
   }
@@ -201,9 +205,11 @@ export async function watchWorkspace(workspacePath: string): Promise<void> {
 }
 
 /** Subscribe to debounced `fs:changed` events from the workspace watcher. */
-export async function listenFsChanged(callback: () => void): Promise<UnlistenFn> {
+export async function listenFsChanged(
+  callback: (payload: FsChangedPayload) => void
+): Promise<UnlistenFn> {
   await ensureTauriApi();
-  return listen("fs:changed", () => callback());
+  return listen("fs:changed", (event) => callback(normalizeFsPayload(event.payload)));
 }
 
 export interface DragDropPoint {
@@ -482,6 +488,41 @@ export async function writeProjectState(workspacePath: string, content: string):
   return invoke<void>("write_project_state", { workspacePath, content });
 }
 
+export interface SessionFileWrite {
+  id: string;
+  content: string;
+}
+
+export async function writeSessionFiles(
+  workspacePath: string,
+  entries: SessionFileWrite[]
+): Promise<void> {
+  await ensureTauriApi();
+  return invoke<void>("write_session_files", { workspacePath, entries });
+}
+
+export async function readSessionFiles(
+  workspacePath: string,
+  ids: string[]
+): Promise<(string | null)[]> {
+  await ensureTauriApi();
+  return invoke<(string | null)[]>("read_session_files", { workspacePath, ids });
+}
+
+export async function pruneSessionFiles(
+  workspacePath: string,
+  keep: string[],
+  minAgeSecs: number
+): Promise<number> {
+  await ensureTauriApi();
+  return invoke<number>("prune_session_files", { workspacePath, keep, minAgeSecs });
+}
+
+export async function backupLegacyProjectState(workspacePath: string): Promise<boolean> {
+  await ensureTauriApi();
+  return invoke<boolean>("backup_legacy_project_state", { workspacePath });
+}
+
 export async function findFiles(
   workspacePath: string,
   globPattern: string,
@@ -562,6 +603,34 @@ export async function writeAppSettings(contents: string): Promise<void> {
   if (!isTauri) return;
   await ensureTauriApi();
   return invoke<void>("write_app_settings", { contents });
+}
+
+// Global agent registry (survives workspace switches, independent of any single project).
+
+export async function readAgentsRegistry(): Promise<string | null> {
+  if (!isTauri) return null;
+  await ensureTauriApi();
+  return (await invoke<string | null>("read_agents_registry")) ?? null;
+}
+
+export async function writeAgentsRegistry(contents: string): Promise<void> {
+  if (!isTauri) return;
+  await ensureTauriApi();
+  return invoke<void>("write_agents_registry", { contents });
+}
+
+// Global agent inbox/delivery-trace (survives app restarts, independent of any single project).
+
+export async function readAgentInbox(): Promise<string | null> {
+  if (!isTauri) return null;
+  await ensureTauriApi();
+  return (await invoke<string | null>("read_agent_inbox")) ?? null;
+}
+
+export async function writeAgentInbox(contents: string): Promise<void> {
+  if (!isTauri) return;
+  await ensureTauriApi();
+  return invoke<void>("write_agent_inbox", { contents });
 }
 
 export async function readOnboardingComplete(): Promise<boolean> {

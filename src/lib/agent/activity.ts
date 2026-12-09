@@ -57,6 +57,7 @@ const TOOL_LABELS: Record<string, string> = {
   lsp_document_symbols: "LSP symbols",
   lsp_workspace_symbols: "LSP search",
   lsp_get_diagnostics: "LSP diag",
+  send_message: "Messaged agent",
 };
 
 export function toolActivityLabel(toolName: string): string {
@@ -166,7 +167,15 @@ export function groupAgentTurnsForDisplay(
   streaming: boolean,
   liveTurnActive: boolean
 ): Array<{ kind: "user"; message: ChatLikeMessage } | AgentTurnBlock> {
-  const blocks = groupAgentTurns(messages);
+  return applyLiveTurnOverlay(groupAgentTurns(messages), streaming, liveTurnActive);
+}
+
+/** Drop the trailing agent block while the live overlay is rendering it. */
+export function applyLiveTurnOverlay<T extends { kind: string }>(
+  blocks: T[],
+  streaming: boolean,
+  liveTurnActive: boolean
+): T[] {
   if (!streaming || !liveTurnActive || blocks.length === 0) return blocks;
   const last = blocks[blocks.length - 1];
   if (last.kind === "agent-turn") return blocks.slice(0, -1);

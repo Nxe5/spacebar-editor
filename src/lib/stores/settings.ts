@@ -124,6 +124,22 @@ function normalizeLayoutSettings(parsed: Partial<LayoutSettings> | undefined): L
   return { chatSide: parsed?.chatSide === "right" ? "right" : "left" };
 }
 
+/** Which agent-loop implementation runs turns (spec 55 — Pluggable Harness Adapters). Only
+ *  "builtin" exists today; the field exists so the registry has something real to branch on. */
+export type HarnessId = "builtin";
+
+export type HarnessSettings = {
+  active: HarnessId;
+};
+
+export const DEFAULT_HARNESS_SETTINGS: HarnessSettings = {
+  active: "builtin",
+};
+
+function normalizeHarnessSettings(parsed: Partial<HarnessSettings> | undefined): HarnessSettings {
+  return { active: parsed?.active === "builtin" ? "builtin" : "builtin" };
+}
+
 export interface ModelConfig {
   id: string;
   name: string;
@@ -200,6 +216,9 @@ export type SettingsState = {
   providerModelDefaults: ProviderModelDefaultsMap;
   /** Bounding-box color shown when the element inspector hovers over a node in the browser pane. */
   inspectorHighlightColor: string;
+  /** Global kill-switch: suppresses all unprompted ("proactive") inter-agent pings app-wide. */
+  muteAllProactivePings: boolean;
+  harness: HarnessSettings;
 };
 
 /** Switch chat backend and pick a valid model for it (shared by setChatBackend / setApiKey). */
@@ -303,6 +322,8 @@ function createSettingsStore() {
     readFileCap: { ...DEFAULT_READ_FILE_CAP },
     providerModelDefaults: structuredClone(DEFAULT_PROVIDER_MODEL_DEFAULTS),
     inspectorHighlightColor: "#ff6b8b",
+    muteAllProactivePings: false,
+    harness: { ...DEFAULT_HARNESS_SETTINGS },
   };
 
   function normalizeModelList(
@@ -398,6 +419,8 @@ function createSettingsStore() {
         typeof parsed.inspectorHighlightColor === "string" && /^#[0-9a-fA-F]{6}$/.test(parsed.inspectorHighlightColor)
           ? parsed.inspectorHighlightColor
           : defaultState.inspectorHighlightColor,
+      muteAllProactivePings: parsed.muteAllProactivePings === true,
+      harness: normalizeHarnessSettings(parsed.harness),
     };
   }
 
@@ -757,6 +780,12 @@ function createSettingsStore() {
     },
     setIncludeWorkspaceInChat: (includeWorkspaceInChat: boolean) => {
       update((state) => ({ ...state, includeWorkspaceInChat }));
+    },
+    setMuteAllProactivePings: (muteAllProactivePings: boolean) => {
+      update((state) => ({ ...state, muteAllProactivePings }));
+    },
+    setHarnessActive: (active: HarnessId) => {
+      update((state) => ({ ...state, harness: { ...state.harness, active } }));
     },
     setReadFileCap: (readFileCap: Partial<ReadFileCapSettings>) => {
       update((state) => ({

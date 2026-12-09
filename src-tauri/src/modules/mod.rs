@@ -1,10 +1,14 @@
+pub mod blocking;
 pub mod commands;
 pub mod filesystem;
 pub mod git;
 pub mod icon_pack;
 pub mod lsp;
+pub mod perf;
+pub mod project_state;
 #[cfg(target_os = "macos")]
 pub mod macos_dock;
 pub mod pty;
+pub mod shell_exec;
 pub mod watcher;
 pub mod window_state;

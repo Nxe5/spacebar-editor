@@ -1,4 +1,5 @@
 import { writable, derived } from "svelte/store";
+import { DEFAULT_STANDALONE_AGENT_ID } from "./agents";
 
 export interface StoredToolCall {
   id: string;
@@ -58,6 +59,8 @@ export interface ChatSession {
   preCompactionMessages?: Message[];
   /** Set when the session lives in history (last closed time). */
   closedAt?: number;
+  /** Agent that owns this thread. Unset = legacy/default standalone agent (backfilled by the agents store). */
+  agentId?: string;
 }
 
 export interface ChatState {
@@ -66,17 +69,34 @@ export interface ChatState {
   /** Closed sessions, sorted by `closedAt` descending after each close. */
   history: ChatSession[];
   activeSessionId: string | null;
+  /**
+   * Legacy single-flag streaming state, scoped to whatever session was active when the flag
+   * flipped. Kept for existing single-session call sites (ChatPane.svelte). New multi-session
+   * code should read `streamingSessionIds` / `isSessionStreaming()` instead.
+   */
   isStreaming: boolean;
   currentToolCall: ToolCall | null;
+  /** Per-session streaming flags — the source of truth once multiple agent loops can run concurrently. */
+  streamingSessionIds: Record<string, boolean>;
+  /** Per-session in-flight tool call — the source of truth once multiple agent loops can run concurrently. */
+  toolCallBySession: Record<string, ToolCall | null>;
   /** Full history list replaces the message stream while true. */
   historyPickerOpen: boolean;
 }
 
 const MAX_HISTORY = 80;
 
-function makeSession(title = "New chat"): ChatSession {
+function makeSession(title = "New chat", agentId?: string): ChatSession {
   const id = crypto.randomUUID();
-  return { id, title, messages: [], updatedAt: Date.now(), webAccessEnabled: false };
+  return { id, title, messages: [], updatedAt: Date.now(), webAccessEnabled: false, agentId };
+}
+
+export function isSessionStreaming(state: ChatState, sessionId: string): boolean {
+  return state.streamingSessionIds[sessionId] === true;
+}
+
+export function toolCallForSession(state: ChatState, sessionId: string): ToolCall | null {
+  return state.toolCallBySession[sessionId] ?? null;
 }
 
 export function normalizeChatSession(session: ChatSession): ChatSession {
@@ -84,6 +104,45 @@ export function normalizeChatSession(session: ChatSession): ChatSession {
     ...session,
     webAccessEnabled: session.webAccessEnabled === true,
   };
+}
+
+/**
+ * Collapses any multi-session-per-agent state down to one session per agent (keeping the most
+ * recently updated, archiving the rest to history) — one chat per agent, no "+ new chat" per
+ * agent (see AgentRosterPanel.svelte). A no-op when every agent already has at most one session.
+ */
+function dedupeToOneSessionPerAgent(state: ChatState): ChatState {
+  const byAgent = new Map<string, ChatSession[]>();
+  for (const sess of state.sessions) {
+    const key = sess.agentId ?? DEFAULT_STANDALONE_AGENT_ID;
+    const list = byAgent.get(key) ?? [];
+    list.push(sess);
+    byAgent.set(key, list);
+  }
+
+  const kept: ChatSession[] = [];
+  const archived: ChatSession[] = [];
+  for (const [agentId, list] of byAgent) {
+    const sorted = [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+    const [keeper, ...rest] = sorted;
+    kept.push(keeper.agentId ? keeper : { ...keeper, agentId });
+    for (const extra of rest) {
+      archived.push({ ...extra, closedAt: Date.now(), updatedAt: Date.now() });
+    }
+  }
+
+  if (archived.length === 0) return state;
+
+  const history = [...archived, ...state.history]
+    .filter((h, i, arr) => arr.findIndex((x) => x.id === h.id) === i)
+    .slice(0, MAX_HISTORY);
+
+  let activeSessionId = state.activeSessionId;
+  if (!kept.some((k) => k.id === activeSessionId)) {
+    activeSessionId = kept[0]?.id ?? null;
+  }
+
+  return { ...state, sessions: kept, history, activeSessionId };
 }
 
 function stripClosedAt(s: ChatSession): ChatSession {
@@ -105,16 +164,18 @@ function createChatStore() {
     activeSessionId: first.id,
     isStreaming: false,
     currentToolCall: null,
+    streamingSessionIds: {},
+    toolCallBySession: {},
     historyPickerOpen: false,
   });
 
   return {
     subscribe,
     /** Returns the new session id. */
-    newSession: (): string => {
+    newSession: (agentId?: string): string => {
       let newId = "";
       update((s) => {
-        const session = makeSession();
+        const session = makeSession(undefined, agentId);
         newId = session.id;
         return {
           ...s,
@@ -220,13 +281,13 @@ function createChatStore() {
         };
       });
     },
-    addMessage: (message: Omit<Message, "id" | "timestamp">) => {
+    addMessage: (message: Omit<Message, "id" | "timestamp">, sessionId?: string) => {
       update((s) => {
-        const aid = s.activeSessionId;
-        if (!aid) return s;
+        const sid = sessionId ?? s.activeSessionId;
+        if (!sid) return s;
 
         const sessions = s.sessions.map((sess) => {
-          if (sess.id !== aid) return sess;
+          if (sess.id !== sid) return sess;
           const msg: Message = {
             ...message,
             id: crypto.randomUUID(),
@@ -248,11 +309,28 @@ function createChatStore() {
         return { ...s, sessions };
       });
     },
-    setStreaming: (isStreaming: boolean) => {
-      update((s) => ({ ...s, isStreaming }));
+    /** `sessionId` defaults to the active session (legacy single-agent call sites). */
+    setStreaming: (isStreaming: boolean, sessionId?: string) => {
+      update((s) => {
+        const sid = sessionId ?? s.activeSessionId;
+        const streamingSessionIds = sid
+          ? { ...s.streamingSessionIds, [sid]: isStreaming }
+          : s.streamingSessionIds;
+        // Legacy `isStreaming` flag only reflects the active session, matching old behavior.
+        const legacy = sid && sid === s.activeSessionId ? isStreaming : s.isStreaming;
+        return { ...s, isStreaming: legacy, streamingSessionIds };
+      });
     },
-    setToolCall: (currentToolCall: ToolCall | null) => {
-      update((s) => ({ ...s, currentToolCall }));
+    /** `sessionId` defaults to the active session (legacy single-agent call sites). */
+    setToolCall: (currentToolCall: ToolCall | null, sessionId?: string) => {
+      update((s) => {
+        const sid = sessionId ?? s.activeSessionId;
+        const toolCallBySession = sid
+          ? { ...s.toolCallBySession, [sid]: currentToolCall }
+          : s.toolCallBySession;
+        const legacy = sid && sid === s.activeSessionId ? currentToolCall : s.currentToolCall;
+        return { ...s, currentToolCall: legacy, toolCallBySession };
+      });
     },
     clearActiveSession: () => {
       update((s) => ({
@@ -289,14 +367,18 @@ function createChatStore() {
       } else if (!activeSessionId || !sessions.some((x) => x.id === activeSessionId)) {
         activeSessionId = sessions[0].id;
       }
-      set({
-        sessions,
-        history: (snapshot.history ?? []).map(normalizeChatSession),
-        activeSessionId,
-        isStreaming: false,
-        currentToolCall: null,
-        historyPickerOpen: false,
-      });
+      set(
+        dedupeToOneSessionPerAgent({
+          sessions,
+          history: (snapshot.history ?? []).map(normalizeChatSession),
+          activeSessionId,
+          isStreaming: false,
+          currentToolCall: null,
+          streamingSessionIds: {},
+          toolCallBySession: {},
+          historyPickerOpen: false,
+        })
+      );
     },
     /** Drop the user message and everything after it (for rewind / resend). */
     applyCompaction: (messages: Message[]) => {
@@ -374,10 +456,40 @@ function createChatStore() {
       });
       return id;
     },
+    /**
+     * One chat per agent (no more "+ new chat" per agent — see AgentRosterPanel.svelte). Returns
+     * the existing session for this agent if one is open, or creates it. Sessions with no
+     * `agentId` (pre-multi-agent data) are treated as belonging to the default Standalone agent.
+     */
+    getOrCreateSessionForAgent: (agentId: string): string => {
+      let id = "";
+      update((s) => {
+        const existing = s.sessions.find((x) =>
+          agentId === DEFAULT_STANDALONE_AGENT_ID ? (x.agentId ?? DEFAULT_STANDALONE_AGENT_ID) === agentId : x.agentId === agentId
+        );
+        if (existing) {
+          id = existing.id;
+          return s;
+        }
+        const session = { ...makeSession(), agentId };
+        id = session.id;
+        return { ...s, sessions: [session, ...s.sessions] };
+      });
+      return id;
+    },
+    /**
+     * Collapses any pre-existing multi-session-per-agent state down to one session per agent
+     * (keeping the most recently updated, archiving the rest to history) — a one-time cleanup
+     * for data that predates the one-chat-per-agent model. Safe to call repeatedly / on every load.
+     */
+    enforceOneSessionPerAgent: () => {
+      update((s) => dedupeToOneSessionPerAgent(s));
+    },
   };
 }
 
 export const chat = createChatStore();
+chat.enforceOneSessionPerAgent();
 
 export const activeSession = derived(chat, ($c) => {
   if (!$c.activeSessionId) return null;

@@ -51,6 +51,7 @@
   import ExperimentalSettings from "./ExperimentalSettings.svelte";
   import KeybindingsSettings from "./KeybindingsSettings.svelte";
   import LspSettings from "./LspSettings.svelte";
+  import HarnessSettings from "./HarnessSettings.svelte";
   import ToolsSettings from "./ToolsSettings.svelte";
   import GeneralSettings from "./GeneralSettings.svelte";
   import {
@@ -108,6 +109,7 @@
     | "appearance-theme"
     | "appearance-icons"
     | "lsp"
+    | "harness"
     | "keybindings";
 
   const backendToSection: Record<ChatBackend, Section> = {
@@ -266,6 +268,7 @@
     { id: "appearance-theme", label: "Theme", group: "Appearance" },
     { id: "appearance-icons", label: "Icons", group: "Appearance" },
     { id: "lsp", label: "LSP" },
+    { id: "harness", label: "Harness" },
     { id: "keybindings", label: "Keybindings" },
   ];
 
@@ -1541,6 +1544,9 @@
 
         {:else if activeSection === "lsp"}
           <LspSettings />
+
+        {:else if activeSection === "harness"}
+          <HarnessSettings />
 
         {:else if activeSection === "keybindings"}
           <KeybindingsSettings />

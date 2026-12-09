@@ -54,7 +54,7 @@ export type ToolPolicyState = {
  * commands are allowed out of the box; users can tighten rules per tool in
  * Settings → Tools, and workspace trust still gates the first run.
  */
-const DEFAULT_ASK_TOOLS = [] as const;
+const DEFAULT_ASK_TOOLS = ["send_message"] as const;
 
 /** Per-tool rules for a fresh install / Reset to defaults. */
 export function buildDefaultToolRules(): Record<string, ToolRule> {

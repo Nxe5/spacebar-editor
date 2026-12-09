@@ -21,9 +21,16 @@
     anySubfolderExpanded,
     applyWorkspaceFolder,
     normalizeFileEntry,
+    refreshDirectories,
     refreshWorkspaceTree,
     workspaceFolderName,
   } from "$lib/workspace";
+  import {
+    collectLoadedDirs,
+    createDebouncer,
+    dirsToRefresh,
+    type FsChangedPayload,
+  } from "$lib/fsChange";
   import AppIcon from "$lib/components/AppIcon.svelte";
   import { openGitDiffFile } from "$lib/git/openChangedFile";
   import { relPathFromWorkspace } from "$lib/explorer/treeGitDecorations";
@@ -242,16 +249,37 @@
     }
 
     try {
-      unlistenFsChanged = await listenFsChanged(() => {
-        void reloadWorkspaceTree();
-        bumpGitRefresh();
+      unlistenFsChanged = await listenFsChanged((payload) => {
+        void handleFsChanged(payload);
       });
     } catch (e) {
       console.error("Failed to subscribe to fs:changed:", e);
     }
   });
 
+  /** A build or install can fire events for seconds; coalesce git status reloads. */
+  const gitBump = createDebouncer(bumpGitRefresh, 400, 2000);
+
+  /** Re-list only the shown folders that contain changed paths (everything on overflow). */
+  async function handleFsChanged(payload: FsChangedPayload) {
+    const ws = get(files).workspacePath;
+    if (!ws || !desktopAvailable) return;
+    const loaded = collectLoadedDirs(get(files).tree, ws);
+    const targets = payload.overflow ? [...loaded] : dirsToRefresh(payload.paths, loaded);
+    if (targets.length > 0) {
+      try {
+        await refreshDirectories(ws, targets);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    if (payload.overflow || payload.gitChanged || payload.paths.length > 0) {
+      gitBump.trigger();
+    }
+  }
+
   onDestroy(() => {
+    gitBump.cancel();
     unlistenFsChanged?.();
     unlistenFsChanged = null;
   });

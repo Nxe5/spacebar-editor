@@ -29,6 +29,8 @@ import { isNetworkAgentTool } from "../webAccess";
 import type { ChatMode } from "../stores/mode";
 
 export interface ToolExecutionContext {
+  /** Id of the Agent (src/lib/stores/agents.ts) making this call, if any — used by send_message role gating. */
+  callerAgentId?: string;
   webFetchAllowedHosts?: string[];
   /** Effective max_lines cap for read_file (from agent settings). */
   readFileMaxLines?: number;
@@ -459,7 +461,8 @@ async function runShellCommand(
     : await invokeRunShell(workspacePath, command, timeoutMs);
 
   if (result.timed_out) {
-    return fail(`Command timed out.\n${result.stderr}`);
+    const partial = result.stdout ? `Partial stdout:\n${result.stdout}\n\n` : "";
+    return fail(`Command timed out.\n${partial}${result.stderr}`);
   }
 
   const stdout = result.stdout ? unescapeLiteralEscapes(result.stdout) : "";
@@ -532,6 +535,56 @@ type ToolHandler = (
   context?: ToolExecutionContext
 ) => Promise<ToolResult>;
 
+/**
+ * Dynamically imports scheduler.ts rather than statically importing it, to avoid a circular
+ * module graph: scheduler.ts -> agentLoop.ts -> toolRunner.ts (this file) -> scheduler.ts.
+ */
+async function runSendMessage(
+  args: Record<string, unknown>,
+  _workspacePath: string,
+  context?: ToolExecutionContext
+): Promise<ToolResult> {
+  const targetAgentId = typeof args.target_agent_id === "string" ? args.target_agent_id.trim() : "";
+  const content = typeof args.content === "string" ? args.content : "";
+  if (!targetAgentId || !content) {
+    return fail("send_message requires target_agent_id and content.");
+  }
+  const callerAgentId = context?.callerAgentId;
+  if (!callerAgentId) {
+    return fail("send_message is only available to roster agents.");
+  }
+
+  const { agents } = await import("../stores/agents");
+  const { get } = await import("svelte/store");
+  const roster = get(agents).entries;
+  const caller = roster.find((a) => a.id === callerAgentId);
+  const target = roster.find((a) => a.id === targetAgentId);
+  if (!caller) return fail("send_message: caller agent not found in roster.");
+  if (!target) return fail(`send_message: unknown target agent "${targetAgentId}".`);
+
+  if (caller.role === "standalone") {
+    return fail("send_message: Standalone agents cannot message other agents.");
+  }
+  if (caller.role === "worker" && target.role === "standalone") {
+    return fail("send_message: Standalone agents cannot be messaged.");
+  }
+  if (caller.role === "orchestrator" && target.role !== "worker") {
+    return fail("send_message: Orchestrator agents may only message Worker agents.");
+  }
+
+  const { sendAgentMessage } = await import("../agent/scheduler");
+  const queued = sendAgentMessage({
+    fromAgentId: callerAgentId,
+    toAgentId: targetAgentId,
+    content,
+    kind: "reply",
+  });
+  if (!queued) {
+    return fail("send_message: message was not delivered (blocked by a guardrail — see the activity trace).");
+  }
+  return ok(`Message queued for "${target.name}".`);
+}
+
 const TOOL_HANDLERS: Record<string, ToolHandler> = {
   read_file: runReadFile,
   str_replace: runStrReplace,
@@ -556,7 +609,15 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
   lsp_document_symbols: (a, w, c) => runLspTool("lsp_document_symbols", a, w, c),
   lsp_workspace_symbols: (a, w, c) => runLspTool("lsp_workspace_symbols", a, w, c),
   lsp_get_diagnostics: (a, w, c) => runLspTool("lsp_get_diagnostics", a, w, c),
+  send_message: runSendMessage,
 };
+
+/**
+ * Tools that operate purely on in-memory app state (e.g. inter-agent messaging) rather than the
+ * Tauri-IPC-backed filesystem/shell/git/LSP surface. These skip the Tauri-availability and
+ * workspace-path gates below so they work regardless of which (or whether a) workspace is open.
+ */
+const IN_PROCESS_TOOLS = new Set<string>(["send_message"]);
 
 export async function executeTool(
   name: string,
@@ -564,7 +625,9 @@ export async function executeTool(
   workspacePath: string,
   context?: ToolExecutionContext
 ): Promise<ToolResult> {
-  if (!isTauriAvailable()) {
+  const inProcess = IN_PROCESS_TOOLS.has(name);
+
+  if (!inProcess && !isTauriAvailable()) {
     return fail("Tool execution requires the Tauri desktop environment.");
   }
 
@@ -578,8 +641,10 @@ export async function executeTool(
     );
   }
 
-  const wsCheck = requireWorkspacePath(workspacePath);
-  if (wsCheck) return wsCheck;
+  if (!inProcess) {
+    const wsCheck = requireWorkspacePath(workspacePath);
+    if (wsCheck) return wsCheck;
+  }
 
   const handler = TOOL_HANDLERS[name];
   if (!handler) {

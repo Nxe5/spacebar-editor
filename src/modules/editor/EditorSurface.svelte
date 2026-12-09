@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick } from "svelte";
+  import { onMount, onDestroy, tick, untrack } from "svelte";
   import { Compartment, type Extension } from "@codemirror/state";
   import { EditorView } from "@codemirror/view";
   import type { OpenFile } from "$lib/stores/files";
@@ -8,6 +8,7 @@
   import { settings } from "$lib/stores/settings";
   import { syntaxTheme } from "$lib/stores/syntaxTheme";
   import { writeFile } from "$lib/ipc";
+  import { createContentSync } from "$lib/editor/contentSync";
   import { loadCodeMirror, type CodeMirrorKit } from "$lib/editor/loadCodeMirror";
   import { editorMinimap } from "$lib/editor/minimap";
   import { gitDiffHighlightExtension } from "$lib/editor/diffDecorations";
@@ -36,6 +37,14 @@
   const stateWrapByPath = new Map<string, boolean>();
   /** Paths whose state already has its language grammar applied (grammars load async). */
   const langAppliedByPath = new Set<string>();
+  /** External revision (`OpenFile.rev`) each path's EditorState was built from. */
+  const stateRevByPath = new Map<string, number>();
+  /** Batches editor -> store content sync so typing doesn't re-render every `$files` consumer. */
+  const contentSync = createContentSync({
+    getText: (path) => states.get(path)?.doc.toString() ?? null,
+    commit: (path, text) => files.updateFileContent(path, text),
+    markDirty: (path) => files.markDirty(path),
+  });
   const wrapCompartment = new Compartment();
   const languageCompartment = new Compartment();
   const lspHoverCompartment = new Compartment();
@@ -81,6 +90,8 @@
         states.delete(key);
         stateWrapByPath.delete(key);
         langAppliedByPath.delete(key);
+        stateRevByPath.delete(key);
+        contentSync.cancel(key);
       }
     }
   }
@@ -90,6 +101,7 @@
    *  is saved first so reopening the file restores its cursor/scroll. */
   function teardownView() {
     if (!editorView) return;
+    contentSync.flush();
     const tagged = (editorView as unknown as { __tinyPath?: string }).__tinyPath;
     if (tagged && props.editorPaths.includes(tagged)) {
       states.set(tagged, editorView.state);
@@ -183,9 +195,9 @@
         lspHoverCompartment.of([]),
         cm.EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            files.updateFileContent(file.path, update.state.doc.toString());
             states.set(file.path, update.state);
-            scheduleLspDidChange(file.path, update.state.doc.toString());
+            contentSync.onChange(file.path);
+            scheduleLspDidChange(file.path);
           }
         }),
         editorTheme(cm),
@@ -249,9 +261,36 @@
     pruneStates(props.editorPaths);
   });
 
+  /** Re-sync the view only when what it shows really changes: a different file,
+   *  or an external replacement (`rev`), language or diff base. Typing creates a
+   *  new `OpenFile` object per edit, so depending on the object itself re-ran
+   *  this effect (setState, LSP didOpen, hover rebuild) on every keystroke. */
+  const fileKey = $derived.by(() => {
+    const f = props.editorFile;
+    if (!f) return null;
+    return `${f.path}\u0000${f.rev ?? 0}\u0000${f.language}\u0000${f.diffBase === undefined ? 0 : 1}`;
+  });
+  const wordWrapSetting = $derived($settings.editor.wordWrap);
+
   $effect(() => {
-    if (!kit || !editorContainer) return;
+    const k = kit;
+    const container = editorContainer;
     const activeTab = props.editorTab;
+    void fileKey;
+    const wordWrap = wordWrapSetting;
+    if (!k || !container) return;
+    untrack(() => syncViewToFile(k, container, activeTab, wordWrap));
+  });
+
+  function syncViewToFile(
+    cm: CodeMirrorKit,
+    container: HTMLDivElement,
+    activeTab: WorkbenchTab | null,
+    wordWrap: boolean
+  ) {
+    // Commit pending typed text first so the store copy is current before any
+    // state is rebuilt from it.
+    contentSync.flush();
     const activeFile = props.editorFile;
 
     // No file to show. If the surface is visible (no tab, or an editor tab
@@ -265,35 +304,48 @@
     if (activeTab?.kind !== "editor") return;
 
     const path = activeFile.path;
-    const wordWrap = $settings.editor.wordWrap;
+    const rev = activeFile.rev ?? 0;
 
-    if (editorView) {
-      const tagged = (editorView as unknown as { __tinyPath?: string }).__tinyPath;
-      if (tagged && tagged !== path) {
-        states.set(tagged, editorView.state);
-      }
+    const tagged = editorView
+      ? (editorView as unknown as { __tinyPath?: string }).__tinyPath
+      : undefined;
+    if (editorView && tagged && tagged !== path) {
+      states.set(tagged, editorView.state);
     }
 
     let nextState = states.get(path);
+    const revStale = stateRevByPath.get(path) !== rev;
     const wrapStale = stateWrapByPath.get(path) !== wordWrap;
-    if (!nextState || nextState.doc.toString() !== activeFile.content || wrapStale) {
-      nextState = createState(kit, activeFile, wordWrap);
+    if (!nextState || revStale) {
+      nextState = createState(cm, activeFile, wordWrap);
+      states.set(path, nextState);
+      stateRevByPath.set(path, rev);
+      stateWrapByPath.set(path, wordWrap);
+    } else if (wrapStale) {
+      nextState = createState(cm, { ...activeFile, content: nextState.doc.toString() }, wordWrap);
       states.set(path, nextState);
       stateWrapByPath.set(path, wordWrap);
     }
 
+    // Re-installing the current state would reset cursor/selection to the last
+    // *document-changing* snapshot, so only swap when the view is not already
+    // showing this path with an up-to-date state.
+    const alreadyShowing = editorView != null && tagged === path && !revStale && !wrapStale;
     if (!editorView) {
-      editorView = new kit.EditorView({
+      editorView = new cm.EditorView({
         state: nextState,
-        parent: editorContainer,
+        parent: container,
       });
-    } else {
+    } else if (!alreadyShowing) {
       editorView.setState(nextState);
     }
     (editorView as unknown as { __tinyPath?: string }).__tinyPath = path;
     reconfigureWrap(wordWrap);
-    applyLanguage(kit, path, activeFile.language);
-    void openLspForFile(activeFile.path, activeFile.language, activeFile.content);
+    applyLanguage(cm, path, activeFile.language);
+    // Only (re)open with the language server when the shown file actually changed.
+    if (!alreadyShowing) {
+      void openLspForFile(activeFile.path, activeFile.language, nextState.doc.toString());
+    }
 
     void tick().then(() => {
       editorView?.requestMeasure();
@@ -305,7 +357,7 @@
         editorView.focus();
       }
     });
-  });
+  }
 
   // -------------------------------------------------------------------------
   // LSP integration
@@ -315,11 +367,14 @@
     return `file://${path}`;
   }
 
-  function scheduleLspDidChange(path: string, text: string) {
+  function scheduleLspDidChange(path: string) {
     if (!activeLspUri || activeLspUri !== pathToUri(path)) return;
     if (lspChangeTimer) clearTimeout(lspChangeTimer);
     lspChangeTimer = setTimeout(async () => {
       lspChangeTimer = null;
+      // Read the text only when the timer fires, not on every keystroke.
+      const text = states.get(path)?.doc.toString();
+      if (text == null || activeLspUri !== pathToUri(path)) return;
       const lang = resolvedLanguageForLsp(
         props.editorFile?.language ?? ""
       );
@@ -416,6 +471,8 @@
       if ($settings.editor.formatOnSave && activeFile.diffBase === undefined) {
         await formatActiveBuffer();
       }
+      // Clear pending debounced sync first, or it would re-mark the file dirty after save.
+      contentSync.flush();
       const content = editorView.state.doc.toString();
       await writeFile(null, activeFile.path, content);
       files.markSaved(activeFile.path);
@@ -464,6 +521,7 @@
     window.removeEventListener("sidebar:goto-line", onGotoLineEvent);
     resizeObserver?.disconnect();
     resizeObserver = null;
+    contentSync.flush();
     editorView?.destroy();
     editorView = null;
   });
